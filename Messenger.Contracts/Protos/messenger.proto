@@ -1,0 +1,73 @@
+﻿syntax = "proto3";
+option csharp_namespace = "Messenger.Contracts";
+package messenger;
+
+service MessengerService {
+  rpc Register (AuthRequest) returns (AuthResponse);
+  rpc Login (AuthRequest) returns (AuthResponse);
+
+  rpc SendContactRequest (OutcomeContactRequest) returns (SendStatus);
+  rpc SendContactAccept (OutcomeContactAccept) returns (SendStatus);
+  rpc SubscribeOnContactEvents (Auth) returns (stream ContactEvent);
+  rpc GetContacts (Auth) returns (Contacts);
+  rpc SendContactDelete (ContactDelete) returns (SendStatus);
+}
+
+message AuthRequest {
+  string login = 1;
+  string password = 2;
+}
+
+message AuthResponse {
+  bool success = 1;
+  Auth auth = 2;
+}
+
+message Auth {
+  string token = 1;
+}
+
+message OutcomeContactRequest {
+  Auth auth = 1;
+  string login = 2;
+}
+
+message OutcomeContactAccept {
+  Auth auth = 1;
+  string login = 2;
+  bool accept = 3;
+}
+
+message IncomeContactRequest {
+  string login = 1;
+}
+
+message IncomeContactAccept {
+  string login = 1;
+  bool accept = 2;
+}
+
+message ContactEvent {
+  oneof event {
+    IncomeContactRequest request = 1;
+    IncomeContactAccept accept = 2;
+  }
+}
+
+message ContactDelete {
+  Auth auth = 1;
+  string login = 2;
+}
+
+message Contact {
+  string login = 1;
+}
+
+message Contacts {
+  repeated Contact contacts = 1;
+}
+
+message SendStatus {
+  bool success = 1;
+  string message = 2;
+}
