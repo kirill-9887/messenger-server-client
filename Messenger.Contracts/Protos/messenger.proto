@@ -3,7 +3,7 @@ option csharp_namespace = "Messenger.ServiceContracts";
 package messenger;
 
 service MessengerService {
-  rpc Register (AuthRequest) returns (AuthResponse);
+  rpc Register (AuthRequest) returns (SendStatus);
   rpc Login (AuthRequest) returns (AuthResponse);
 
   rpc SendContactRequest (OutcomeContactRequest) returns (SendStatus);
@@ -20,7 +20,9 @@ message AuthRequest {
 
 message AuthResponse {
   bool success = 1;
-  Auth auth = 2;
+  string access_token = 2;
+  string refresh_token = 3;
+  string message = 4;
 }
 
 message Auth {
