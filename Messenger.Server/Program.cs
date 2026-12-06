@@ -11,6 +11,7 @@ builder.Services.AddDbContextPool<AppDbContext>(options =>
     options.UseNpgsql(connectionString));
 builder.Services.AddScoped<SessionManager>();
 builder.Services.AddGrpc();
+builder.Services.AddSingleton<ContactEventManager>();
 
 var app = builder.Build();
 

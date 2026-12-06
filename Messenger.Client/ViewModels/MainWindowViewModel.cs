@@ -28,7 +28,6 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private async void HandleLogoutAsync()
     {
-        await _apiService.LogoutAsync();
         ShowAuth();
     }
 }

@@ -5,6 +5,7 @@ package messenger;
 service MessengerService {
   rpc Register (AuthRequest) returns (SendStatus);
   rpc Login (AuthRequest) returns (AuthResponse);
+  rpc Refresh (Auth) returns (AuthResponse);
   rpc Logout (Auth) returns (SendStatus);
 
   rpc SendContactRequest (OutcomeContactRequest) returns (SendStatus);
@@ -50,10 +51,15 @@ message IncomeContactAccept {
   bool accept = 2;
 }
 
+message ContactWasDeleted {
+  string login = 1;
+}
+
 message ContactEvent {
   oneof event {
     IncomeContactRequest request = 1;
     IncomeContactAccept accept = 2;
+    ContactWasDeleted deleted = 3;
   }
 }
 
@@ -62,8 +68,17 @@ message ContactDelete {
   string login = 2;
 }
 
+enum ContactStat {
+  CONTACT_STATUS_ACTIVE = 0;
+  CONTACT_STATUS_INCOMING = 1;
+  CONTACT_STATUS_OUTGOING = 2;
+  CONTACT_STATUS_IN_REJECTED = 3;
+  CONTACT_STATUS_OUT_REJECTED = 4;
+}
+
 message Contact {
   string login = 1;
+  ContactStat status = 2;
 }
 
 message Contacts {

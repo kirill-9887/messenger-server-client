@@ -19,11 +19,11 @@
 						   HorizontalAlignment="Center"/>
 
 				<TextBox Text="{Binding Login}"
-						 PlaceholderText="Логин"
+						 PlaceholderText="Login"
 						 IsEnabled="{Binding !IsBusy}"/>
 
 				<TextBox Text="{Binding Password}"
-						 PlaceholderText="Пароль"
+						 PlaceholderText="Password"
 						 PasswordChar="*"
 						 IsEnabled="{Binding !IsBusy}"/>
 
@@ -37,13 +37,13 @@
 
 				<Grid ColumnDefinitions="*, 10, *">
 					<Button Grid.Column="0"
-							Content="Войти"
+							Content="Sign in"
 							Command="{Binding SignInCommand}"
 							HorizontalAlignment="Stretch"
 							HorizontalContentAlignment="Center"/>
 
 					<Button Grid.Column="2"
-							Content="Регистрация"
+							Content="Sign up"
 							Command="{Binding RegisterCommand}"
 							HorizontalAlignment="Stretch"
 							HorizontalContentAlignment="Center"/>

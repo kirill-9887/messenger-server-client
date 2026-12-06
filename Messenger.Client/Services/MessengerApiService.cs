@@ -1,6 +1,10 @@
-﻿using Grpc.Net.Client;
+﻿using Grpc.Core;
+using Grpc.Net.Client;
 using Messenger.ServiceContracts;
 using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Messenger.Client.Services;
@@ -39,6 +43,27 @@ public class MessengerApiService : IDisposable
         return response;
     }
 
+    public async Task<AuthResponse> RefreshAsync()
+    {
+        var request = new Auth { Token = RefreshToken };
+        var response = await _client.RefreshAsync(request);
+
+        if (response.Success)
+        {
+            AccessToken = response.AccessToken;
+            if (!string.IsNullOrEmpty(response.RefreshToken))
+            {
+                RefreshToken = response.RefreshToken;
+            }
+        }
+        else
+        {
+            ClearTokens();
+        }
+
+        return response;
+    }
+
     public async Task LogoutAsync()
     {
         try
@@ -61,6 +86,93 @@ public class MessengerApiService : IDisposable
     {
         AccessToken = null;
         RefreshToken = null;
+    }
+
+    public async Task<SendStatus> SendContactRequestAsync(string login)
+    {
+        return await ExecuteWithRefreshAsync(async () =>
+        {
+            var request = new OutcomeContactRequest { Auth = GetAuthHeader(), Login = login };
+            return await _client.SendContactRequestAsync(request);
+        });
+    }
+
+    public async Task<SendStatus> SendContactAcceptAsync(string login, bool accept)
+    {
+        return await ExecuteWithRefreshAsync(async () =>
+        {
+            var request = new OutcomeContactAccept { Auth = GetAuthHeader(), Login = login, Accept = accept };
+            return await _client.SendContactAcceptAsync(request);
+        });
+    }
+
+    public async Task<Contacts> GetContactsAsync()
+    {
+        return await ExecuteWithRefreshAsync(async () =>
+        {
+            var request = GetAuthHeader();
+            return await _client.GetContactsAsync(request);
+        });
+    }
+
+    public async Task<SendStatus> SendContactDeleteAsync(string login)
+    {
+        return await ExecuteWithRefreshAsync(async () =>
+        {
+            var request = new ContactDelete { Auth = GetAuthHeader(), Login = login };
+            return await _client.SendContactDeleteAsync(request);
+        });
+    }
+
+    public async IAsyncEnumerable<ContactEvent> SubscribeOnContactEventsAsync(
+    [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var request = GetAuthHeader();
+            using var call = _client.SubscribeOnContactEvents(request, cancellationToken: cancellationToken);
+            var stream = call.ResponseStream;
+
+            while (true)
+            {
+                ContactEvent currentEvent;
+                try
+                {
+                    if (!await stream.MoveNext(cancellationToken))
+                    {
+                        yield break;
+                    }
+                    currentEvent = stream.Current;
+                }
+                catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+                {
+                    var refreshResult = await RefreshAsync();
+                    if (!refreshResult.Success)
+                    {
+                        throw;
+                    }
+                    break;
+                }
+                yield return currentEvent;
+            }
+        }
+    }
+
+    private async Task<T> ExecuteWithRefreshAsync<T>(Func<Task<T>> action)
+    {
+        try
+        {
+            return await action();
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+        {
+            var refreshResult = await RefreshAsync();
+            if (!refreshResult.Success)
+            {
+                throw;
+            }
+            return await action();
+        }
     }
 
     public void Dispose()

@@ -44,7 +44,7 @@ namespace Messenger.Server.Services
             return userId;
         }
 
-        public async Task<string?> RefreshToken(string refreshToken)
+        public async Task<string?> RefreshTokenAsync(string refreshToken)
         {
             var now = DateTime.UtcNow;
 

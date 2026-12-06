@@ -1,0 +1,71 @@
+﻿<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Messenger.Client.ViewModels"
+             xmlns:m="using:Messenger.Client.Models"
+             x:Class="Messenger.Client.Views.WorkspaceView"
+             x:DataType="vm:WorkspaceViewModel">
+<Grid>
+    <Grid ColumnDefinitions="290, *">
+    <Border Grid.Column="0" Background="#1E1E1E" BorderBrush="#333" BorderThickness="0 0 1 0" Padding="12">
+        <Grid RowDefinitions="Auto, Auto, *, Auto, *">
+            
+            <DockPanel Grid.Row="0" Margin="0 0 0 12">
+                <Button DockPanel.Dock="Right" Content="Logout" Command="{Binding LogoutCommand}" Padding="8 4"/>
+                <TextBlock Text="{Binding CurrentLogin}" FontWeight="Bold"/>
+            </DockPanel>
+
+            <DockPanel Grid.Row="1" Margin="0 0 0 10">
+                <Button DockPanel.Dock="Right" Content="Send request" Command="{Binding AddContactCommand}" Margin="6 0 0 0"/>
+                <TextBox Text="{Binding NewContactLogin}" PlaceholderText="Input login"/>
+            </DockPanel>
+
+            <DockPanel Grid.Row="2" Margin="0 0 0 12">
+                <TextBlock DockPanel.Dock="Top" Text="Contacts" FontSize="11" Foreground="#888" Margin="0 0 0 6"/>
+                <ScrollViewer>
+                    <ItemsControl ItemsSource="{Binding Contacts}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:ContactItem">
+                                <Border Background="#282828" CornerRadius="6" Padding="8" Margin="0 0 0 6">
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4">
+                                            <Button Content="✓" IsVisible="{Binding IsIncoming}" Padding="6 2"
+                                                    Command="{Binding $parent[UserControl].DataContext.AcceptContactCommand}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Content="✕" IsVisible="{Binding IsNotOutRejected}" Padding="6 2"
+                                                    Command="{Binding $parent[UserControl].DataContext.RejectOrRemoveContactCommand}"
+                                                    CommandParameter="{Binding}"/>
+                                        </StackPanel>
+
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Login}" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Income request" FontSize="11" Foreground="#4DABF7" IsVisible="{Binding IsIncoming}"/>
+                                            <TextBlock Text="Waiting for response..." FontSize="11" Foreground="#888" IsVisible="{Binding IsOutgoing}"/>
+                                            <TextBlock Text="Rejected" FontSize="11" Foreground="#800" IsVisible="{Binding IsOutRejected}"/>
+                                            <TextBlock Text="Rejected by me" FontSize="11" Foreground="#800" IsVisible="{Binding IsInRejected}"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </DockPanel>
+
+        </Grid>
+    </Border>
+
+    </Grid>
+    <Border Background="#333333"
+        BorderBrush="#555"
+        BorderThickness="1"
+        CornerRadius="8"
+        Padding="12 8"
+        Margin="16"
+        HorizontalAlignment="Right"
+        VerticalAlignment="Bottom"
+        IsVisible="{Binding NotifyText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+    <TextBlock Text="{Binding NotifyText}" Foreground="White" FontSize="13"/>
+    </Border>
+</Grid>
+
+</UserControl>
