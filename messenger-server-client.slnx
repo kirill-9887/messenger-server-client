@@ -2,7 +2,7 @@
   <Folder Name="/Элементы решения/">
     <File Path="docker-compose.yml" />
   </Folder>
-  <Project Path="Messenger.Client/Messenger.Client.fsproj" />
+  <Project Path="Messenger.Client/Messenger.Client.csproj" />
   <Project Path="Messenger.Contracts/Messenger.Contracts.csproj" />
   <Project Path="Messenger.Core/Messenger.Core.csproj" />
   <Project Path="Messenger.Server/Messenger.Server.csproj" />

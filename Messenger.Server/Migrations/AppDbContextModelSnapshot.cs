@@ -50,14 +50,52 @@ namespace Messenger.Server.Migrations
                     b.ToTable("Contacts");
                 });
 
-            modelBuilder.Entity("Messenger.Server.Entities.User", b =>
+            modelBuilder.Entity("Messenger.Server.Entities.Session", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<DateTime>("CreatedAtUtc")
+                    b.Property<string>("AccessToken")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTime>("AccessTokenExpiresAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RefreshToken")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTime>("RefreshTokenExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("SignedInAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccessToken")
+                        .IsUnique();
+
+                    b.HasIndex("RefreshToken")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("Sessions");
+                });
+
+            modelBuilder.Entity("Messenger.Server.Entities.User", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
 
                     b.Property<string>("Login")
                         .IsRequired()
@@ -68,6 +106,9 @@ namespace Messenger.Server.Migrations
                         .IsRequired()
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
+
+                    b.Property<DateTime>("RegisteredAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
 
@@ -96,11 +137,24 @@ namespace Messenger.Server.Migrations
                     b.Navigation("Requester");
                 });
 
+            modelBuilder.Entity("Messenger.Server.Entities.Session", b =>
+                {
+                    b.HasOne("Messenger.Server.Entities.User", "User")
+                        .WithMany("Sessions")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("Messenger.Server.Entities.User", b =>
                 {
                     b.Navigation("InContactRequests");
 
                     b.Navigation("OutContactRequests");
+
+                    b.Navigation("Sessions");
                 });
 #pragma warning restore 612, 618
         }

@@ -69,6 +69,12 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions) : Me
         };
     }
 
+    public override async Task<SendStatus> Logout(Auth request, ServerCallContext context)
+    {
+        await sessions.CloseSessionAsync(request.Token);
+        return new SendStatus { Success = true };
+    }
+
     private async Task<Guid?> GetUserIdOrNull(Auth? auth)
     {
         if (auth is null)

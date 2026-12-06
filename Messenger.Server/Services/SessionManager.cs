@@ -1,12 +1,11 @@
 ﻿using Messenger.Server.Data;
 using Messenger.Server.Entities;
-using Messenger.ServiceContracts;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
 
 namespace Messenger.Server.Services
 {
-    public class SessionManager(AppDbContext db) : MessengerService.MessengerServiceBase
+    public class SessionManager(AppDbContext db)
     {
         private static readonly TimeSpan AccessTokenDuration = TimeSpan.FromMinutes(15);
         private static readonly TimeSpan RefreshTokenDuration = TimeSpan.FromDays(30);
@@ -65,10 +64,10 @@ namespace Messenger.Server.Services
             return session.AccessToken;
         }
 
-        public async Task CloseSession(string accessToken)
+        public async Task CloseSessionAsync(string refreshToken)
         {
             await db.Sessions
-                .Where(s => s.AccessToken == accessToken)
+                .Where(s => s.RefreshToken == refreshToken)
                 .ExecuteDeleteAsync();
         }
 

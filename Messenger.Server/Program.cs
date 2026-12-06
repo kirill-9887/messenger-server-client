@@ -9,7 +9,7 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 
 builder.Services.AddDbContextPool<AppDbContext>(options =>
     options.UseNpgsql(connectionString));
-
+builder.Services.AddScoped<SessionManager>();
 builder.Services.AddGrpc();
 
 var app = builder.Build();

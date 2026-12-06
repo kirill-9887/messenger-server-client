@@ -5,6 +5,7 @@ package messenger;
 service MessengerService {
   rpc Register (AuthRequest) returns (SendStatus);
   rpc Login (AuthRequest) returns (AuthResponse);
+  rpc Logout (Auth) returns (SendStatus);
 
   rpc SendContactRequest (OutcomeContactRequest) returns (SendStatus);
   rpc SendContactAccept (OutcomeContactAccept) returns (SendStatus);
