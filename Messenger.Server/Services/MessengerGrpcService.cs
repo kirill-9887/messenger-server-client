@@ -1,5 +1,6 @@
 ﻿using Grpc.Core;
 using Isopoh.Cryptography.Argon2;
+using Messenger.Core.Cryptography.Enums;
 using Messenger.Server.Data;
 using Messenger.Server.Entities;
 using Messenger.ServiceContracts;
@@ -313,6 +314,35 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
 
         try
         {
+            var pendingRooms = await db.Rooms
+                .Where(r => r.AccepterId == userId && r.Status == RoomStatus.PendingHandshake)
+                .Join(db.Users,
+                      room => room.RequesterId,
+                      user => user.Id,
+                      (room, user) => new { Room = room, RequesterLogin = user.Login })
+                .ToListAsync(context.CancellationToken);
+
+            foreach (var item in pendingRooms)
+            {
+                await responseStream.WriteAsync(new ContactEvent
+                {
+                    NewRoomRequest = new IncomeNewRoomRequest
+                    {
+                        RoomId = item.Room.Id.ToString(),
+                        Login = item.RequesterLogin,
+                        CipherAlgo = (CipherAlgorithmEnum)item.Room.CipherAlgorithm,
+                        CipherMode = (CipherModeEnum)item.Room.CryptMode,
+                        PaddingMode = (PaddingModeEnum)item.Room.PaddingMode,
+                        DhParams = new DhParams
+                        {
+                            P = item.Room.DhP ?? string.Empty,
+                            G = item.Room.DhG ?? string.Empty,
+                            PublicKey = item.Room.RequesterPublicKey ?? string.Empty
+                        }
+                    }
+                }, context.CancellationToken);
+            }
+
             await foreach (var contactEvent in reader.ReadAllAsync(context.CancellationToken))
             {
                 await responseStream.WriteAsync(contactEvent, context.CancellationToken);
@@ -325,5 +355,166 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
         {
             contactEvents.Unsubscribe(userId);
         }
+    }
+
+    public override async Task<NewRoomOutgoingResponse> SendNewRoomRequest(NewRoomOutgoingRequest request, ServerCallContext context)
+    {
+        var userId = await GetUserIdOrNullAsync(request.Auth)
+            ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
+
+        var userLogin = await db.Users
+            .Where(u => u.Id == userId)
+            .Select(u => u.Login)
+            .FirstOrDefaultAsync(context.CancellationToken);
+
+        var targetUserId = await db.Users
+            .Where(u => u.Login == request.Login)
+            .Select(u => u.Id)
+            .FirstOrDefaultAsync(context.CancellationToken);
+
+        if (targetUserId == Guid.Empty)
+        {
+            return new NewRoomOutgoingResponse();
+        }
+
+        var userContacts = await GetActiveContacts(userId, context);
+        if (!userContacts.Contains(targetUserId))
+        {
+            return new NewRoomOutgoingResponse();
+        }
+
+        var room = new Room
+        {
+            RequesterId = userId,
+            AccepterId = targetUserId,
+            CipherAlgorithm = (CipherAlgorithm)request.CipherAlgo,
+            CryptMode = (CryptMode)request.CipherMode,
+            PaddingMode = (PaddingMode)request.PaddingMode,
+            DhP = request.DhParams.P,
+            DhG = request.DhParams.G,
+            RequesterPublicKey = request.DhParams.PublicKey
+        };
+
+        db.Rooms.Add(room);
+        await db.SaveChangesAsync();
+
+        await contactEvents.NotifyAsync(targetUserId, new ContactEvent
+        {
+            NewRoomRequest = new IncomeNewRoomRequest
+            {
+                RoomId = room.Id.ToString(),
+                Login = userLogin,
+                CipherAlgo = (CipherAlgorithmEnum)room.CipherAlgorithm,
+                CipherMode = (CipherModeEnum)room.CryptMode,
+                PaddingMode = (PaddingModeEnum)room.PaddingMode,
+                DhParams = new DhParams
+                {
+                    P = room.DhP,
+                    G = room.DhG,
+                    PublicKey = room.RequesterPublicKey
+                }
+            }
+        });
+
+        return new NewRoomOutgoingResponse { RoomId = room.Id.ToString() };
+    }
+
+    public override async Task<SendStatus> SendRoomAccept(AcceptRoomRequest request, ServerCallContext context)
+    {
+        var userId = await GetUserIdOrNullAsync(request.Auth)
+            ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
+
+        if (!Guid.TryParse(request.RoomId, out var roomId))
+        {
+            return new SendStatus { Success = false, Message = "Invalid room ID format." };
+        }
+
+        if (string.IsNullOrWhiteSpace(request.PublicKey))
+        {
+            return new SendStatus { Success = false, Message = "Public key is empty." };
+        }
+
+        var room = await db.Rooms
+            .Where(r => r.Id == roomId && r.AccepterId == userId)
+            .FirstOrDefaultAsync(context.CancellationToken);
+
+        if (room is null)
+        {
+            return new SendStatus { Success = false, Message = "Room not found." };
+        }
+
+        if (room.Status == RoomStatus.Active)
+        {
+            return new SendStatus { Success = false, Message = "Room is already accepted." };
+        }
+
+        room.AccepterPublicKey = request.PublicKey;
+        room.Status = RoomStatus.Active;
+
+        await db.SaveChangesAsync(context.CancellationToken);
+
+        await contactEvents.NotifyAsync(room.RequesterId, new ContactEvent
+        {
+            NewRoomAccept = new IncomeNewRoomAccept
+            {
+                RoomId = room.Id.ToString(),
+                PublicKey = request.PublicKey
+            }
+        });
+
+        return new SendStatus { Success = true };
+    }
+
+    public override async Task<GetAcceptedRoomsResponse> GetAcceptedRooms(GetAcceptedRoomsRequest request, ServerCallContext context)
+    {
+        var userId = await GetUserIdOrNullAsync(request.Auth)
+            ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
+
+        var roomIds = request.RoomsId
+            .Select(id => Guid.TryParse(id, out var guid) ? guid : Guid.Empty)
+            .Where(guid => guid != Guid.Empty)
+            .Distinct()
+            .ToList();
+
+        if (roomIds.Count == 0)
+        {
+            return new GetAcceptedRoomsResponse();
+        }
+
+        var rooms = await db.Rooms
+            .Where(r => r.RequesterId == userId && roomIds.Contains(r.Id))
+            .Select(r => new
+            {
+                r.Id,
+                r.Status,
+                r.AccepterPublicKey
+            })
+            .ToListAsync(context.CancellationToken);
+
+        var response = new GetAcceptedRoomsResponse();
+
+        foreach (var room in rooms)
+        {
+            bool isAccepted = room.Status == RoomStatus.Active && !string.IsNullOrEmpty(room.AccepterPublicKey);
+
+            response.Data.Add(new AcceptedRoomData
+            {
+                Id = room.Id.ToString(),
+                Accepted = isAccepted,
+                PublicKey = isAccepted ? room.AccepterPublicKey! : string.Empty
+            });
+        }
+
+        return response;
+    }
+
+    private async Task<List<Guid>> GetActiveContacts(Guid userId, ServerCallContext context)
+    {
+        return await db.Contacts
+           .Where(c => (c.RequesterId == userId ||
+                       c.AddresseeId == userId) &&
+                       c.Status == ContactStatus.Accepted)
+           .Select(c => c.RequesterId == userId ? c.AddresseeId : c.RequesterId)
+           .ToListAsync(context.CancellationToken);
     }
 }

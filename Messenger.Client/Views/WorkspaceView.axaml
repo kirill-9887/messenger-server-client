@@ -28,6 +28,9 @@
                                 <Border Background="#282828" CornerRadius="6" Padding="8" Margin="0 0 0 6">
                                     <DockPanel>
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4">
+                                            <Button Content="💬" IsVisible="{Binding IsActive}" Padding="6 2"
+                                                    Command="{Binding $parent[UserControl].DataContext.OpenNewRoomCommand}"
+                                                    CommandParameter="{Binding}"/>
                                             <Button Content="✓" IsVisible="{Binding IsIncoming}" Padding="6 2"
                                                     Command="{Binding $parent[UserControl].DataContext.AcceptContactCommand}"
                                                     CommandParameter="{Binding}"/>
@@ -51,8 +54,77 @@
                 </ScrollViewer>
             </DockPanel>
 
+            <Separator Grid.Row="3" Background="#333" Margin="0 0 0 10"/>
+
+            <DockPanel Grid.Row="4">
+                <TextBlock DockPanel.Dock="Top" Text="Messages" FontSize="11" Foreground="#888" Margin="0 0 0 6"/>
+                <ListBox ItemsSource="{Binding Rooms}" SelectedItem="{Binding SelectedRoom}">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="m:LocalRoomItem">
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Login}" 
+                                           FontWeight="Bold"
+                                           TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding RoomConfig }"
+                                           FontSize="11"
+                                           Foreground="#0C0"/>
+                                <TextBlock Text="Pending..."
+                                           FontSize="11"
+                                           Foreground="#888" 
+                                           IsVisible="{Binding IsOutgoing}"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+
         </Grid>
     </Border>
+
+    <Grid Grid.Column="1" Background="#161616">
+        <Border Background="#242424"
+                BorderBrush="#3A3A3A"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="20"
+                Width="340"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                IsVisible="{Binding IsNewRoomOpen}">
+            <StackPanel Spacing="12">
+                <TextBlock Text="{Binding TargetRoomLogin, StringFormat='New room with {0}'}"
+                           FontSize="16" FontWeight="Bold"/>
+
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Cipher Algorithm" FontSize="12" Foreground="#AAA"/>
+                    <ComboBox ItemsSource="{Binding AvailableCiphers}"
+                              SelectedItem="{Binding SelectedCipher}"
+                              HorizontalAlignment="Stretch"/>
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Cipher Mode" FontSize="12" Foreground="#AAA"/>
+                    <ComboBox ItemsSource="{Binding AvailableModes}"
+                              SelectedItem="{Binding SelectedMode}"
+                              HorizontalAlignment="Stretch"/>
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Padding Mode" FontSize="12" Foreground="#AAA"/>
+                    <ComboBox ItemsSource="{Binding AvailablePaddings}"
+                              SelectedItem="{Binding SelectedPadding}"
+                              HorizontalAlignment="Stretch"/>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0 8 0 0">
+                    <Button Content="Cancel" Command="{Binding CloseNewRoomCommand}"/>
+                    <Button Content="OK" Command="{Binding NewRoomCommand}"
+                            Background="#2B5B84" Foreground="White"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+    </Grid>
 
     </Grid>
     <Border Background="#333333"

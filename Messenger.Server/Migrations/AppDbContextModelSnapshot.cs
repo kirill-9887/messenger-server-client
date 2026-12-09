@@ -50,6 +50,55 @@ namespace Messenger.Server.Migrations
                     b.ToTable("Contacts");
                 });
 
+            modelBuilder.Entity("Messenger.Server.Entities.Room", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AccepterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccepterPublicKey")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<int>("CipherAlgorithm")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CryptMode")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("DhG")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("DhP")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<int>("PaddingMode")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("RequesterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RequesterPublicKey")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccepterId");
+
+                    b.HasIndex("RequesterId");
+
+                    b.ToTable("Rooms");
+                });
+
             modelBuilder.Entity("Messenger.Server.Entities.Session", b =>
                 {
                     b.Property<Guid>("Id")

@@ -18,7 +18,9 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var apiService = new MessengerApiService("https://localhost:52028");
+            var dbManager = new UserDatabaseManager();
+            var apiService = new MessengerApiService(dbManager, "https://localhost:52028");
+
             desktop.MainWindow = new MainWindow
             {
                 DataContext = new MainWindowViewModel(apiService),

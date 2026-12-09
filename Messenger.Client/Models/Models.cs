@@ -1,4 +1,7 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
+using Messenger.Client.Entities;
+using Messenger.Core.Cryptography.Enums;
+using System;
 
 namespace Messenger.Client.Models;
 
@@ -23,4 +26,24 @@ public partial class ContactItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsOutRejected))]
     [NotifyPropertyChangedFor(nameof(IsNotOutRejected))]
     private ContactStatus _status;
+}
+
+public partial class LocalRoomItem : ObservableObject
+{
+    public Guid Id { get; set; }
+    public string Login { get; set; } = string.Empty;
+
+    public CipherAlgorithm CipherAlgorithm { get; set; }
+    public CryptMode CryptMode { get; set; }
+    public PaddingMode PaddingMode { get; set; }
+
+    public bool IsActive => Status == LocalRoomStatus.Ready;
+    public bool IsOutgoing => Status == LocalRoomStatus.Pending;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsActive))]
+    [NotifyPropertyChangedFor(nameof(IsOutgoing))]
+    private LocalRoomStatus _status;
+
+    public string RoomConfig => $"{CipherAlgorithm} | {CryptMode} | {PaddingMode}";
 }

@@ -1,8 +1,10 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Grpc.Core;
+using Messenger.Client.Entities;
 using Messenger.Client.Models;
 using Messenger.Client.Services;
+using Messenger.Core.Cryptography.Enums;
 using Messenger.ServiceContracts;
 using System;
 using System.Collections.ObjectModel;
@@ -33,18 +35,65 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
 
     public ObservableCollection<ContactItem> Contacts { get; } = new();
 
+    public ObservableCollection<LocalRoomItem> Rooms { get; } = new();
+
+    [ObservableProperty]
+    private LocalRoomItem? _selectedRoom;
+
+
+    [ObservableProperty]
+    private bool _isNewRoomOpen;
+
+    [ObservableProperty]
+    private string _targetRoomLogin = string.Empty;
+
+    [ObservableProperty]
+    private CipherAlgorithm _selectedCipher = CipherAlgorithm.RC5;
+
+    [ObservableProperty]
+    private CryptMode _selectedMode = CryptMode.CBC;
+
+    [ObservableProperty]
+    private PaddingMode _selectedPadding = PaddingMode.Pkcs7;
+
+    public CipherAlgorithm[] AvailableCiphers { get; } = Enum.GetValues<CipherAlgorithm>();
+    public CryptMode[] AvailableModes { get; } = Enum.GetValues<CryptMode>();
+    public PaddingMode[] AvailablePaddings { get; } = Enum.GetValues<PaddingMode>();
+
+
     public WorkspaceViewModel(MessengerApiService apiService, string username, Action onLogout)
     {
         _apiService = apiService;
         CurrentLogin = username;
         _onLogout = onLogout;
 
+        _ = UpdateMessagesList();
         _ = InitializeAndListenAsync(_streamCts.Token);
     }
 
     private void ShowNotification(string message)
     {
         NotifyText = message;
+    }
+
+    private async Task UpdateMessagesList()
+    {
+        await _apiService.GetAcceptedRoomsAsync();
+
+        var rooms = await _apiService.GetLocalRoomsAsync();
+
+        foreach (var room in rooms)
+        {
+            Rooms.Add(new LocalRoomItem
+            {
+                Id = room.Id,
+                Login = room.Login,
+                CipherAlgorithm = room.CipherAlgorithm,
+                CryptMode = room.CryptMode,
+                PaddingMode = room.PaddingMode,
+                Status = room.Status,
+            });
+        }
     }
 
     private async Task InitializeAndListenAsync(CancellationToken ct)
@@ -54,7 +103,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         {
             await foreach (var contactEvent in _apiService.SubscribeOnContactEventsAsync(ct))
             {
-                HandleContactEvent(contactEvent);
+                await HandleContactEvent(contactEvent);
             }
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
@@ -101,7 +150,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void HandleContactEvent(ContactEvent ev)
+    private async Task HandleContactEvent(ContactEvent ev)
     {
         switch (ev.EventCase)
         {
@@ -169,6 +218,60 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
                         ShowNotification($"{deletedLogin} delete your contact");
                     }
                     Contacts.Remove(deletedContact);
+                }
+                break;
+
+            case ContactEvent.EventOneofCase.NewRoomRequest:
+                {
+                    var request = ev.NewRoomRequest;
+
+                    try
+                    {
+                        var response = await _apiService.SendRoomAcceptRequestAsync(request);
+
+                        if (!response.Success)
+                        {
+                            ShowNotification(response.Message);
+                            return;
+                        }
+
+                        Rooms.Add(new LocalRoomItem
+                        {
+                            Id = Guid.Parse(request.RoomId),
+                            Login = request.Login,
+                            CipherAlgorithm = (CipherAlgorithm)request.CipherAlgo,
+                            CryptMode = (CryptMode)request.CipherMode,
+                            PaddingMode = (PaddingMode)request.PaddingMode,
+                            Status = LocalRoomStatus.Ready,
+                        });
+                    }
+                    catch (RpcException ex)
+                    {
+                        ShowNotification($"Failed to connect to the server (error {ex.StatusCode})");
+                    }
+                    catch (Exception ex)
+                    {
+                        ShowNotification($"Unexpected error: {ex.Message}");
+                    }
+                }
+                break;
+
+            case ContactEvent.EventOneofCase.NewRoomAccept:
+                try
+                {
+                    var handled = await _apiService.HandleRoomAcceptAsync(ev.NewRoomAccept);
+                    if (handled && Guid.TryParse(ev.NewRoomAccept.RoomId, out var acceptedRoomId))
+                    {
+                        var room = Rooms.FirstOrDefault(r => r.Id == acceptedRoomId);
+                        if (room is not null)
+                        {
+                            room.Status = LocalRoomStatus.Ready;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShowNotification($"Unexpected error: {ex.Message}");
                 }
                 break;
         }
@@ -269,6 +372,59 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         catch (Exception ex)
         {
             ShowNotification($"Unexpected error: {ex.Message}");
+        }
+    }
+
+
+    [RelayCommand]
+    private void OpenNewRoom(ContactItem contact)
+    {
+        TargetRoomLogin = contact.Login;
+        IsNewRoomOpen = true;
+    }
+
+    [RelayCommand]
+    private void CloseNewRoom()
+    {
+        IsNewRoomOpen = false;
+    }
+
+    [RelayCommand]
+    private async Task NewRoomAsync()
+    {
+        if (string.IsNullOrWhiteSpace(TargetRoomLogin)) return;
+
+        try
+        {
+            var newRoom = await _apiService.SendNewRoomRequestAsync(
+                TargetRoomLogin,
+                SelectedCipher,
+                SelectedMode,
+                SelectedPadding);
+
+            Rooms.Add(new LocalRoomItem
+            {
+                Id = newRoom.Id,
+                Login = newRoom.Login,
+                CipherAlgorithm = newRoom.CipherAlgorithm,
+                CryptMode = newRoom.CryptMode,
+                PaddingMode = newRoom.PaddingMode,
+                Status = newRoom.Status
+            });
+
+            IsNewRoomOpen = false;
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+        {
+            await LogoutAsync();
+        }
+        catch (RpcException ex)
+        {
+            ShowNotification($"Server error: {ex.StatusCode}");
+        }
+        catch (Exception ex)
+        {
+            ShowNotification($"Failed to add new room: {ex.Message}");
         }
     }
 

@@ -13,6 +13,10 @@ service MessengerService {
   rpc SubscribeOnContactEvents (Auth) returns (stream ContactEvent);
   rpc GetContacts (Auth) returns (Contacts);
   rpc SendContactDelete (ContactDelete) returns (SendStatus);
+
+  rpc SendNewRoomRequest (NewRoomOutgoingRequest) returns (NewRoomOutgoingResponse);
+  rpc SendRoomAccept (AcceptRoomRequest) returns (SendStatus);
+  rpc GetAcceptedRooms (GetAcceptedRoomsRequest) returns (GetAcceptedRoomsResponse);
 }
 
 message AuthRequest {
@@ -60,6 +64,9 @@ message ContactEvent {
     IncomeContactRequest request = 1;
     IncomeContactAccept accept = 2;
     ContactWasDeleted deleted = 3;
+
+    IncomeNewRoomRequest new_room_request = 4;
+    IncomeNewRoomAccept new_room_accept = 5;
   }
 }
 
@@ -84,6 +91,87 @@ message Contact {
 message Contacts {
   repeated Contact contacts = 1;
 }
+
+
+enum CipherAlgorithmEnum {
+  CIPHER_ALGORITHM_UNSPECIFIED = 0;
+  CIPHER_ALGORITHM_RC5 = 1;
+  CIPHER_ALGORITHM_SERPENT = 2;
+}
+
+enum CipherModeEnum {
+  CIPHER_MODE_UNSPECIFIED = 0;
+  CIPHER_MODE_ECB = 1;
+  CIPHER_MODE_CBC = 2;
+  CIPHER_MODE_PCBC = 3;
+  CIPHER_MODE_CFB = 4;
+  CIPHER_MODE_OFB = 5;
+  CIPHER_MODE_CTR = 6;
+  CIPHER_MODE_RANDOM_DELTA = 7;
+}
+
+enum PaddingModeEnum {
+  PADDING_MODE_UNSPECIFIED = 0;
+  PADDING_MODE_ZEROS = 1;
+  PADDING_MODE_ANSI_X923 = 2;
+  PADDING_MODE_PKCS7 = 3;
+  PADDING_MODE_ISO_10126 = 4;
+}
+
+message DhParams {
+  string p = 1;
+  string g = 2;
+  string public_key = 3;
+}
+
+message NewRoomOutgoingRequest {
+  Auth auth = 1;
+  string login = 2;
+  CipherAlgorithmEnum cipher_algo = 3;
+  CipherModeEnum cipher_mode = 4;
+  PaddingModeEnum padding_mode = 5;
+  DhParams dh_params = 6;
+}
+
+message NewRoomOutgoingResponse {
+  string room_id = 1;
+}
+
+message IncomeNewRoomRequest {
+  string room_id = 1;
+  string login = 2;
+  CipherAlgorithmEnum cipher_algo = 3;
+  CipherModeEnum cipher_mode = 4;
+  PaddingModeEnum padding_mode = 5;
+  DhParams dh_params = 6;
+}
+
+message AcceptRoomRequest {
+  Auth auth = 1;
+  string room_id = 2;
+  string public_key = 3;
+}
+
+message IncomeNewRoomAccept {
+  string room_id = 1;
+  string public_key = 3;
+}
+
+message GetAcceptedRoomsRequest {
+  Auth auth = 1;
+  repeated string rooms_id = 2;
+}
+
+message AcceptedRoomData {
+  string id = 1;
+  bool accepted = 2;
+  string public_key = 3;
+}
+
+message GetAcceptedRoomsResponse {
+  repeated AcceptedRoomData data = 1;
+}
+
 
 message SendStatus {
   bool success = 1;
