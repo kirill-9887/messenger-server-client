@@ -46,4 +46,7 @@ public partial class LocalRoomItem : ObservableObject
     private LocalRoomStatus _status;
 
     public string RoomConfig => $"{CipherAlgorithm} | {CryptMode} | {PaddingMode}";
+
+    [ObservableProperty]
+    private bool _isConnected;
 }

@@ -2,6 +2,8 @@
 option csharp_namespace = "Messenger.ServiceContracts";
 package messenger;
 
+import "google/protobuf/timestamp.proto";
+
 service MessengerService {
   rpc Register (AuthRequest) returns (SendStatus);
   rpc Login (AuthRequest) returns (AuthResponse);
@@ -17,6 +19,10 @@ service MessengerService {
   rpc SendNewRoomRequest (NewRoomOutgoingRequest) returns (NewRoomOutgoingResponse);
   rpc SendRoomAccept (AcceptRoomRequest) returns (SendStatus);
   rpc GetAcceptedRooms (GetAcceptedRoomsRequest) returns (GetAcceptedRoomsResponse);
+
+  rpc SendMessage (MessageRequest) returns (SendStatus);
+  rpc SubscribeOnMessages (stream SubscribeRoomClientMessage) returns (stream Message);
+  rpc CloseRoom (RoomActionRequest) returns (SendStatus);
 }
 
 message AuthRequest {
@@ -170,6 +176,66 @@ message AcceptedRoomData {
 
 message GetAcceptedRoomsResponse {
   repeated AcceptedRoomData data = 1;
+}
+
+message SubscribeRoomClientMessage {
+  oneof payload {
+    SubscribeRoomRequest init = 1;
+    AckMessages ack = 2;
+  }
+}
+
+message SubscribeRoomRequest {
+  Auth auth = 1;
+  string room_id = 2;
+}
+
+message AckMessages {
+  uint64 up_to_delivery_tag = 1;
+}
+
+message RoomActionRequest {
+  Auth auth = 1;
+  string room_id = 2;
+}
+
+message Message {
+  string id = 1;
+  string room_id = 2;
+  bytes iv = 3;
+  google.protobuf.Timestamp sent_at = 4;
+  oneof event {
+    TextMessage text_msg = 5;
+    FileDescription file_description = 6;
+    FileFragment file_frag = 7;
+  }
+  uint64 delivery_tag = 8;
+}
+
+message TextMessage {
+  bytes text = 1;
+}
+
+message FileMeta {
+  string file_id = 1;
+  uint32 frag_index = 2;
+  uint32 total_frags = 3;
+  int64 total_encrypted_size = 4;
+}
+
+message FileDescription {
+  FileMeta meta = 1;
+  bytes encrypted_filename = 2;
+}
+
+message FileFragment {
+  FileMeta meta = 1;
+  bytes data = 2;
+}
+
+message MessageRequest {
+  Auth auth = 1;
+  Message msg = 2;
 }
 
 

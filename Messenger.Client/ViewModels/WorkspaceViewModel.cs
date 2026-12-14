@@ -25,13 +25,13 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
     public string CurrentLogin { get; }
 
     [ObservableProperty]
-    private string _newContactLogin = string.Empty;
+    private string? _newContactLogin;
 
     [ObservableProperty]
-    private string _messageText = string.Empty;
+    private string? _messageText;
 
     [ObservableProperty]
-    private string _notifyText = string.Empty;
+    private string? _notifyText;
 
     public ObservableCollection<ContactItem> Contacts { get; } = new();
 
@@ -39,7 +39,6 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private LocalRoomItem? _selectedRoom;
-
 
     [ObservableProperty]
     private bool _isNewRoomOpen;
@@ -60,6 +59,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
     public CryptMode[] AvailableModes { get; } = Enum.GetValues<CryptMode>();
     public PaddingMode[] AvailablePaddings { get; } = Enum.GetValues<PaddingMode>();
 
+    private CancellationTokenSource? _notifyCts;
 
     public WorkspaceViewModel(MessengerApiService apiService, string username, Action onLogout)
     {
@@ -67,75 +67,56 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         CurrentLogin = username;
         _onLogout = onLogout;
 
-        _ = UpdateMessagesList();
+        _ = UpdateRoomsListAsync(_streamCts.Token);
         _ = InitializeAndListenAsync(_streamCts.Token);
     }
 
-    private void ShowNotification(string message)
+    private async void ShowNotification(string message, int durationMs = 3000)
     {
-        NotifyText = message;
-    }
+        if (_disposed) return;
 
-    private async Task UpdateMessagesList()
-    {
-        await _apiService.GetAcceptedRoomsAsync();
-
-        var rooms = await _apiService.GetLocalRoomsAsync();
-
-        foreach (var room in rooms)
-        {
-            Rooms.Add(new LocalRoomItem
-            {
-                Id = room.Id,
-                Login = room.Login,
-                CipherAlgorithm = room.CipherAlgorithm,
-                CryptMode = room.CryptMode,
-                PaddingMode = room.PaddingMode,
-                Status = room.Status,
-            });
-        }
-    }
-
-    private async Task InitializeAndListenAsync(CancellationToken ct)
-    {
-        await LoadContactsAsync();
         try
         {
-            await foreach (var contactEvent in _apiService.SubscribeOnContactEventsAsync(ct))
-            {
-                await HandleContactEvent(contactEvent);
-            }
-        }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
-        {
-            await LogoutAsync();
+            _notifyCts?.Cancel();
+            _notifyCts?.Dispose();
+            _notifyCts = CancellationTokenSource.CreateLinkedTokenSource(_streamCts.Token);
+
+            var token = _notifyCts.Token;
+            NotifyText = message;
+
+            await Task.Delay(durationMs, token);
+            NotifyText = null;
         }
         catch (OperationCanceledException)
         {
         }
-        catch (Exception ex)
+        catch
         {
-            ShowNotification($"Failed to listen contact events: {ex.Message}");
         }
     }
 
-    private async Task LoadContactsAsync()
+    private async Task UpdateRoomsListAsync(CancellationToken ct)
     {
         try
         {
-            var response = await _apiService.GetContactsAsync();
+            await _apiService.GetAcceptedRoomsAsync(ct);
 
-            Contacts.Clear();
+            var rooms = await _apiService.GetLocalRoomsAsync(ct);
 
-            foreach (var contact in response.Contacts_)
+            foreach (var room in rooms)
             {
-                Contacts.Add(new ContactItem
+                Rooms.Add(new LocalRoomItem
                 {
-                    Login = contact.Login,
-                    Status = (ContactStatus)contact.Status
+                    Id = room.Id,
+                    Login = room.Login,
+                    CipherAlgorithm = room.CipherAlgorithm,
+                    CryptMode = room.CryptMode,
+                    PaddingMode = room.PaddingMode,
+                    Status = room.Status,
                 });
             }
         }
+        catch (OperationCanceledException) { }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
         {
             await LogoutAsync();
@@ -150,7 +131,64 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private async Task HandleContactEvent(ContactEvent ev)
+    private async Task InitializeAndListenAsync(CancellationToken ct = default)
+    {
+        await LoadContactsAsync(ct);
+        try
+        {
+            await foreach (var contactEvent in _apiService.SubscribeOnContactEventsAsync(ct))
+            {
+                await HandleContactEvent(contactEvent, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+        {
+            await LogoutAsync();
+        }
+        catch (RpcException ex)
+        {
+            ShowNotification($"Failed to connect to the server (error {ex.StatusCode})");
+        }
+        catch (Exception ex)
+        {
+            ShowNotification($"Failed to listen contact events: {ex.Message}");
+        }
+    }
+
+    private async Task LoadContactsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var response = await _apiService.GetContactsAsync(ct);
+
+            Contacts.Clear();
+
+            foreach (var contact in response.Contacts_)
+            {
+                Contacts.Add(new ContactItem
+                {
+                    Login = contact.Login,
+                    Status = (ContactStatus)contact.Status
+                });
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+        {
+            await LogoutAsync();
+        }
+        catch (RpcException ex)
+        {
+            ShowNotification($"Failed to connect to the server (error {ex.StatusCode})");
+        }
+        catch (Exception ex)
+        {
+            ShowNotification($"Unexpected error: {ex.Message}");
+        }
+    }
+
+    private async Task HandleContactEvent(ContactEvent ev, CancellationToken ct = default)
     {
         switch (ev.EventCase)
         {
@@ -227,7 +265,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
 
                     try
                     {
-                        var response = await _apiService.SendRoomAcceptRequestAsync(request);
+                        var response = await _apiService.SendRoomAcceptRequestAsync(request, ct);
 
                         if (!response.Success)
                         {
@@ -245,6 +283,11 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
                             Status = LocalRoomStatus.Ready,
                         });
                     }
+                    catch (OperationCanceledException) { }
+                    catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+                    {
+                        await LogoutAsync();
+                    }
                     catch (RpcException ex)
                     {
                         ShowNotification($"Failed to connect to the server (error {ex.StatusCode})");
@@ -259,15 +302,21 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
             case ContactEvent.EventOneofCase.NewRoomAccept:
                 try
                 {
-                    var handled = await _apiService.HandleRoomAcceptAsync(ev.NewRoomAccept);
+                    var handled = await _apiService.HandleRoomAcceptAsync(ev.NewRoomAccept, ct);
                     if (handled && Guid.TryParse(ev.NewRoomAccept.RoomId, out var acceptedRoomId))
                     {
                         var room = Rooms.FirstOrDefault(r => r.Id == acceptedRoomId);
-                        if (room is not null)
-                        {
-                            room.Status = LocalRoomStatus.Ready;
-                        }
+                        room?.Status = LocalRoomStatus.Ready;
                     }
+                }
+                catch (OperationCanceledException) { }
+                catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+                {
+                    await LogoutAsync();
+                }
+                catch (RpcException ex)
+                {
+                    ShowNotification($"Failed to connect to the server (error {ex.StatusCode})");
                 }
                 catch (Exception ex)
                 {
@@ -278,13 +327,15 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private async Task AddContactAsync()
+    private async Task AddContactAsync(CancellationToken ct = default)
     {
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _streamCts.Token);
+
         if (string.IsNullOrWhiteSpace(NewContactLogin)) return;
         var userlogin = NewContactLogin.Trim();
         try
         {
-            var response = await _apiService.SendContactRequestAsync(userlogin);
+            var response = await _apiService.SendContactRequestAsync(userlogin, linkedCts.Token);
             if (response.Success)
             {
                 Contacts.Add(new ContactItem { Login = userlogin, Status = ContactStatus.Outgoing });
@@ -295,6 +346,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
                 ShowNotification(response.Message);
             }
         }
+        catch (OperationCanceledException) { }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
         {
             await LogoutAsync();
@@ -310,11 +362,13 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private async Task AcceptContact(ContactItem contact)
+    private async Task AcceptContact(ContactItem contact, CancellationToken ct = default)
     {
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _streamCts.Token);
+
         try
         {
-            var response = await _apiService.SendContactAcceptAsync(contact.Login, true);
+            var response = await _apiService.SendContactAcceptAsync(contact.Login, true, linkedCts.Token);
             if (response.Success)
             {
                 contact.Status = ContactStatus.Active;
@@ -325,6 +379,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
                 ShowNotification("The contact likely canceled the request.");
             }
         }
+        catch (OperationCanceledException) { }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
         {
             await LogoutAsync();
@@ -340,13 +395,15 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private async Task RejectOrRemoveContact(ContactItem contact)
+    private async Task RejectOrRemoveContact(ContactItem contact, CancellationToken ct = default)
     {
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _streamCts.Token);
+
         try
         {
             if (contact.IsIncoming)
             {
-                var response = await _apiService.SendContactAcceptAsync(contact.Login, false);
+                var response = await _apiService.SendContactAcceptAsync(contact.Login, false, linkedCts.Token);
                 if (response.Success)
                 {
                     contact.Status = ContactStatus.InRejected;
@@ -354,13 +411,14 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
             }
             else if (contact.IsActive || contact.IsOutgoing || contact.IsInRejected)
             {
-                var response = await _apiService.SendContactDeleteAsync(contact.Login);
+                var response = await _apiService.SendContactDeleteAsync(contact.Login, linkedCts.Token);
                 if (response.Success)
                 {
                     Contacts.Remove(contact);
                 }
             }
         }
+        catch (OperationCanceledException) { }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
         {
             await LogoutAsync();
@@ -386,13 +444,16 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void CloseNewRoom()
     {
+        TargetRoomLogin = string.Empty;
         IsNewRoomOpen = false;
     }
 
     [RelayCommand]
-    private async Task NewRoomAsync()
+    private async Task NewRoomAsync(CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(TargetRoomLogin)) return;
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _streamCts.Token);
 
         try
         {
@@ -400,7 +461,8 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
                 TargetRoomLogin,
                 SelectedCipher,
                 SelectedMode,
-                SelectedPadding);
+                SelectedPadding,
+                linkedCts.Token);
 
             Rooms.Add(new LocalRoomItem
             {
@@ -414,6 +476,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
 
             IsNewRoomOpen = false;
         }
+        catch (OperationCanceledException) { }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
         {
             await LogoutAsync();
@@ -428,20 +491,63 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private RoomViewModel? _currentRoom;
+    public RoomViewModel? CurrentRoom
+    {
+        get => _currentRoom;
+        set
+        {
+            _currentRoom?.Dispose();
+            SetProperty(ref _currentRoom, value);
+        }
+    }
+
+    partial void OnSelectedRoomChanged(LocalRoomItem? value)
+    {
+        if (value is null || value.Status != LocalRoomStatus.Ready)
+        {
+            CurrentRoom = null;
+            return;
+        }
+
+        CurrentRoom = new RoomViewModel(
+            value,
+            _apiService,
+            ShowNotification,
+            closedRoom =>
+            {
+                Rooms.Remove(closedRoom);
+                if (SelectedRoom == closedRoom)
+                    SelectedRoom = null;
+            });
+    }
+
+    private bool _disposed;
+
     [RelayCommand]
     private async Task LogoutAsync()
     {
+        if (_disposed) return;
         Dispose();
-        await _apiService.LogoutAsync();
+        try
+        {
+            await _apiService.LogoutAsync();
+        }
+        catch { }
         _onLogout();
     }
 
     public void Dispose()
     {
-        if (!_streamCts.IsCancellationRequested)
-        {
-            _streamCts.Cancel();
-            _streamCts.Dispose();
-        }
+        if (_disposed) return;
+        _disposed = true;
+
+        _streamCts.Cancel();
+        _streamCts.Dispose();
+
+        _notifyCts?.Cancel();
+        _notifyCts?.Dispose();
+
+        CurrentRoom?.Dispose();
     }
 }

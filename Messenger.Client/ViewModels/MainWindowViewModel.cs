@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using Messenger.Client.Services;
+using System;
 
 namespace Messenger.Client.ViewModels;
 
@@ -18,15 +19,17 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void ShowAuth()
     {
+        (CurrentView as IDisposable)?.Dispose();
         CurrentView = new AuthViewModel(_apiService, onLoginSuccess: ShowWorkspace);
     }
 
     private void ShowWorkspace(string username)
     {
-        CurrentView = new WorkspaceViewModel(_apiService, username, onLogout: HandleLogoutAsync);
+        (CurrentView as IDisposable)?.Dispose();
+        CurrentView = new WorkspaceViewModel(_apiService, username, onLogout: HandleLogout);
     }
 
-    private async void HandleLogoutAsync()
+    private void HandleLogout()
     {
         ShowAuth();
     }

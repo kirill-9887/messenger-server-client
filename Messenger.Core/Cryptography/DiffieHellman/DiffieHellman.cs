@@ -128,10 +128,10 @@ public class DiffieHellman
         return false;
     }
 
-    public static (BigInteger p, BigInteger q) GenerateSafePrime(int bitLength)
+    public static BigInteger GenerateSafePrime(int bitLength)
     {
         int byteLength = bitLength / 8;
-        byte[] bytes = new byte[byteLength];
+        var bytes = new byte[byteLength];
 
         while (true)
         {
@@ -139,18 +139,19 @@ public class DiffieHellman
             bytes[^1] |= 0x80;
             bytes[0] |= 0x01;
 
-            BigInteger q = new BigInteger(bytes, isUnsigned: true);
+            var q = new BigInteger(bytes, isUnsigned: true);
             if (!IsProbablePrime(q)) continue;
 
             BigInteger p = 2 * q + 1;
             if (!IsProbablePrime(p)) continue;
 
-            return (p, q);
+            return p;
         }
     }
 
-    public static BigInteger FindPrimitiveRoot(BigInteger p, BigInteger q)
+    public static BigInteger FindPrimitiveRoot(BigInteger p)
     {
+        BigInteger q = (p - 1) >> 1;
         BigInteger phi = p - 1;
         var phiFactors = new List<BigInteger> { 2, q };
 

@@ -1,0 +1,123 @@
+﻿<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Messenger.Client.ViewModels"
+             xmlns:m="using:Messenger.Client.Models"
+             x:Class="Messenger.Client.Views.RoomView"
+             x:DataType="vm:RoomViewModel">
+
+    <UserControl.Styles>
+        <Style Selector="Border.message-area">
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="Background" Value="#2B5B84"/>
+            <Setter Property="BorderBrush" Value="#3A75A8"/>
+        </Style>
+
+        <Style Selector="Border.message-area.incoming">
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="Background" Value="#262626"/>
+            <Setter Property="BorderBrush" Value="#383838"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="Auto, *, Auto">
+        
+        <Border Grid.Row="0" Background="#1E1E1E" BorderBrush="#333" BorderThickness="0 0 0 1" Padding="16 12">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+                    <Button Content="Close Room"
+                            Command="{Binding CloseRoomCommand}"
+                            Background="#8B2626" Foreground="White"/>
+                </StackPanel>
+
+                <StackPanel>
+                    <TextBlock Text="{Binding RoomItem.Login}" FontSize="16" FontWeight="Bold"/>
+                    <TextBlock Text="{Binding RoomItem.RoomConfig}" FontSize="12" Foreground="#0C0"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <ScrollViewer Grid.Row="1" x:Name="MessagesScroll" Padding="16">
+            <ItemsControl ItemsSource="{Binding Messages}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="m:MessageItem">
+                        <Border Classes="message-area"
+                                Classes.incoming="{Binding IsIncoming}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="12"
+                                Margin="0 0 0 10"
+                                MaxWidth="460">
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="{Binding TextContent}"
+                                           TextWrapping="Wrap"
+                                           IsVisible="{Binding IsText}"/>
+
+                                <StackPanel Spacing="6" IsVisible="{Binding IsImage}">
+                                    <Image Source="{Binding LocalFilePath}"
+                                           MaxHeight="280"
+                                           Stretch="Uniform"
+                                           IsVisible="{Binding CanOpen}"/>
+                                    <TextBlock Text="{Binding FileName}" FontSize="12" Foreground="#AAA"/>
+                                </StackPanel>
+
+                                <Border Background="#1C1C1C" CornerRadius="6" Padding="10" IsVisible="{Binding IsFile}">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right"
+                                                Content="Save As..."
+                                                IsVisible="{Binding CanOpen}"
+                                                Click="OnSaveFileClick"
+                                                Tag="{Binding}"/>
+                                        <StackPanel VerticalAlignment="Center" Margin="0 0 12 0">
+                                            <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding FormattedFileSize}" FontSize="11" Foreground="#888"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+
+                                <DockPanel IsVisible="{Binding IsInProgress}" Margin="0 4 0 0">
+                                    <Button DockPanel.Dock="Right"
+                                            Content="✕"
+                                            Padding="6 2"
+                                            Margin="8 0 0 0"
+                                            IsVisible="{Binding CanCancel}"
+                                            Command="{Binding $parent[UserControl].DataContext.CancelTransferCommand}"
+                                            CommandParameter="{Binding}"/>
+                                    <ProgressBar Value="{Binding Progress}"
+                                                 Minimum="0" Maximum="100"
+                                                 Height="6"
+                                                 VerticalAlignment="Center"/>
+                                </DockPanel>
+
+                                <TextBlock Text="{Binding StatusText}"
+                                           FontSize="11"
+                                           Foreground="#888"
+                                           HorizontalAlignment="Right"/>
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+
+        <Border Grid.Row="2" Background="#1E1E1E" BorderBrush="#333" BorderThickness="0 1 0 0" Padding="12">
+            <DockPanel>
+                <Button DockPanel.Dock="Left"
+                        Content="📎"
+                        Padding="10 6"
+                        Margin="0 0 8 0"
+                        Click="OnAttachFileClick"/>
+                <Button DockPanel.Dock="Right"
+                        Content="Send"
+                        Padding="14 6"
+                        Margin="8 0 0 0"
+                        Background="#2B5B84" Foreground="White"
+                        Command="{Binding SendTextCommand}"
+                        IsDefault="True"/>
+                <TextBox Text="{Binding MessageText}"
+                         PlaceholderText="Введите сообщение..."
+                         AcceptsReturn="False"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</UserControl>

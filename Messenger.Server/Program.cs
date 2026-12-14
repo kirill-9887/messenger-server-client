@@ -13,6 +13,9 @@ builder.Services.AddScoped<SessionManager>();
 builder.Services.AddGrpc();
 builder.Services.AddSingleton<ContactEventManager>();
 
+var rabbit = await RabbitMqBrokerService.CreateAsync();
+builder.Services.AddSingleton(rabbit);
+
 var app = builder.Build();
 
 using (var scope = app.Services.CreateScope())

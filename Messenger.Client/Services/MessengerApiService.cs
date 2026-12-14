@@ -1,14 +1,18 @@
-﻿using Grpc.Core;
+﻿using Google.Protobuf;
+using Grpc.Core;
 using Grpc.Net.Client;
 using Messenger.Client.Entities;
+using Messenger.Client.Models;
 using Messenger.Core.Cryptography.Enums;
 using Messenger.ServiceContracts;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -35,32 +39,32 @@ public class MessengerApiService : IDisposable
         _client = new MessengerService.MessengerServiceClient(_channel);
     }
 
-    public async Task<SendStatus> RegisterAsync(string login, string password)
+    public async Task<SendStatus> RegisterAsync(string login, string password, CancellationToken ct = default)
     {
         var request = new AuthRequest { Login = login, Password = password };
-        return await _client.RegisterAsync(request);
+        return await _client.RegisterAsync(request, cancellationToken: ct);
     }
 
-    public async Task<AuthResponse> LoginAsync(string login, string password)
+    public async Task<AuthResponse> LoginAsync(string login, string password, CancellationToken ct = default)
     {
         var request = new AuthRequest { Login = login, Password = password };
-        var response = await _client.LoginAsync(request);
+        var response = await _client.LoginAsync(request, cancellationToken: ct);
 
         if (response.Success)
         {
             AccessToken = response.AccessToken;
             RefreshToken = response.RefreshToken;
 
-            _dbFactory.InitializeForUser(login);
+            _dbFactory.InitializeForUser(login, _appDir);
         }
 
         return response;
     }
 
-    public async Task<AuthResponse> RefreshAsync()
+    public async Task<AuthResponse> RefreshAsync(CancellationToken ct = default)
     {
         var request = new Auth { Token = RefreshToken };
-        var response = await _client.RefreshAsync(request);
+        var response = await _client.RefreshAsync(request, cancellationToken: ct);
 
         if (response.Success)
         {
@@ -78,14 +82,14 @@ public class MessengerApiService : IDisposable
         return response;
     }
 
-    public async Task LogoutAsync()
+    public async Task LogoutAsync(CancellationToken ct = default)
     {
         try
         {
             if (!string.IsNullOrEmpty(RefreshToken))
             {
                 var request = new Auth { Token = RefreshToken };
-                await _client.LogoutAsync(request);
+                await _client.LogoutAsync(request, cancellationToken: ct);
             }
         }
         finally
@@ -95,7 +99,7 @@ public class MessengerApiService : IDisposable
         }
     }
 
-    public Auth GetAuthHeader() => new Auth { Token = AccessToken ?? string.Empty };
+    public Auth GetAuthHeader() => new() { Token = AccessToken ?? string.Empty };
 
     private void ClearTokens()
     {
@@ -103,49 +107,49 @@ public class MessengerApiService : IDisposable
         RefreshToken = null;
     }
 
-    public async Task<SendStatus> SendContactRequestAsync(string login)
+    public async Task<SendStatus> SendContactRequestAsync(string login, CancellationToken ct = default)
     {
         return await ExecuteWithRefreshAsync(async () =>
         {
             var request = new OutcomeContactRequest { Auth = GetAuthHeader(), Login = login };
-            return await _client.SendContactRequestAsync(request);
-        });
+            return await _client.SendContactRequestAsync(request, cancellationToken: ct);
+        }, ct);
     }
 
-    public async Task<SendStatus> SendContactAcceptAsync(string login, bool accept)
+    public async Task<SendStatus> SendContactAcceptAsync(string login, bool accept, CancellationToken ct = default)
     {
         return await ExecuteWithRefreshAsync(async () =>
         {
             var request = new OutcomeContactAccept { Auth = GetAuthHeader(), Login = login, Accept = accept };
-            return await _client.SendContactAcceptAsync(request);
-        });
+            return await _client.SendContactAcceptAsync(request, cancellationToken: ct);
+        }, ct);
     }
 
-    public async Task<Contacts> GetContactsAsync()
+    public async Task<Contacts> GetContactsAsync(CancellationToken ct = default)
     {
         return await ExecuteWithRefreshAsync(async () =>
         {
             var request = GetAuthHeader();
-            return await _client.GetContactsAsync(request);
-        });
+            return await _client.GetContactsAsync(request, cancellationToken: ct);
+        }, ct);
     }
 
-    public async Task<SendStatus> SendContactDeleteAsync(string login)
+    public async Task<SendStatus> SendContactDeleteAsync(string login, CancellationToken ct = default)
     {
         return await ExecuteWithRefreshAsync(async () =>
         {
             var request = new ContactDelete { Auth = GetAuthHeader(), Login = login };
-            return await _client.SendContactDeleteAsync(request);
-        });
+            return await _client.SendContactDeleteAsync(request, cancellationToken: ct);
+        }, ct);
     }
 
     public async IAsyncEnumerable<ContactEvent> SubscribeOnContactEventsAsync(
-    [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    [EnumeratorCancellation] CancellationToken ct = default)
     {
-        while (!cancellationToken.IsCancellationRequested)
+        while (!ct.IsCancellationRequested)
         {
             var request = GetAuthHeader();
-            using var call = _client.SubscribeOnContactEvents(request, cancellationToken: cancellationToken);
+            using var call = _client.SubscribeOnContactEvents(request, cancellationToken: ct);
             var stream = call.ResponseStream;
 
             while (true)
@@ -153,7 +157,7 @@ public class MessengerApiService : IDisposable
                 ContactEvent currentEvent;
                 try
                 {
-                    if (!await stream.MoveNext(cancellationToken))
+                    if (!await stream.MoveNext(ct))
                     {
                         yield break;
                     }
@@ -161,7 +165,7 @@ public class MessengerApiService : IDisposable
                 }
                 catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
                 {
-                    var refreshResult = await RefreshAsync();
+                    var refreshResult = await RefreshAsync(ct);
                     if (!refreshResult.Success)
                     {
                         throw;
@@ -177,10 +181,11 @@ public class MessengerApiService : IDisposable
         string login,
         CipherAlgorithm cipherAlgo,
         CryptMode cipherMode,
-        PaddingMode paddingMode)
+        PaddingMode paddingMode,
+        CancellationToken ct = default)
     {
-        var (p, q) = DiffieHellman.GenerateSafePrime(128);
-        var g = DiffieHellman.FindPrimitiveRoot(p, q);
+        var p = DiffieHellman.GenerateSafePrime(128);
+        var g = DiffieHellman.FindPrimitiveRoot(p);
         var dh = new DiffieHellman(p, g);
 
         var response = await ExecuteWithRefreshAsync(async () =>
@@ -199,8 +204,8 @@ public class MessengerApiService : IDisposable
                     PublicKey = dh.PublicKey.ToString()
                 }
             };
-            return await _client.SendNewRoomRequestAsync(request);
-        });
+            return await _client.SendNewRoomRequestAsync(request, cancellationToken: ct);
+        }, ct);
 
         if (!Guid.TryParse(response.RoomId, out var roomId))
         {
@@ -221,16 +226,16 @@ public class MessengerApiService : IDisposable
             DhG = g.ToString(),
         };
 
-        await using var db = await _dbFactory.CreateDbContextAsync();
-        await db.Rooms.AddAsync(localRoom);
-        await db.SaveChangesAsync();
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        db.Rooms.Add(localRoom);
+        await db.SaveChangesAsync(ct);
 
         return localRoom;
     }
 
-    public async Task<SendStatus> SendRoomAcceptRequestAsync(IncomeNewRoomRequest incomeRequest)
+    public async Task<SendStatus> SendRoomAcceptRequestAsync(IncomeNewRoomRequest incomeRequest, CancellationToken ct = default)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync();
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
         var room = new LocalRoom
         {
@@ -256,8 +261,8 @@ public class MessengerApiService : IDisposable
 
         var response = await ExecuteWithRefreshAsync(async () =>
         {
-            return await _client.SendRoomAcceptAsync(request);
-        });
+            return await _client.SendRoomAcceptAsync(request, cancellationToken: ct);
+        }, ct);
 
         if (!response.Success)
         {
@@ -271,20 +276,20 @@ public class MessengerApiService : IDisposable
 
         db.Rooms.Add(room);
 
-        await db.SaveChangesAsync();
+        await db.SaveChangesAsync(ct);
 
         return response;
     }
 
-    public async Task<bool> HandleRoomAcceptAsync(IncomeNewRoomAccept request)
+    public async Task<bool> HandleRoomAcceptAsync(IncomeNewRoomAccept request, CancellationToken ct = default)
     {
         var roomId = Guid.Parse(request.RoomId);
 
-        await using var db = await _dbFactory.CreateDbContextAsync();
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
         var room = await db.Rooms
             .Where(r => r.Id == roomId)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(ct);
 
         if (room is null)
         {
@@ -297,18 +302,18 @@ public class MessengerApiService : IDisposable
 
         room.CompleteHandshake(symmetricKey);
 
-        await db.SaveChangesAsync();
+        await db.SaveChangesAsync(ct);
 
         return true;
     }
 
-    public async Task GetAcceptedRoomsAsync()
+    public async Task GetAcceptedRoomsAsync(CancellationToken ct = default)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync();
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
         var pendingRooms = await db.Rooms
             .Where(r => r.Status == LocalRoomStatus.Pending)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var request = new GetAcceptedRoomsRequest
         {
@@ -318,30 +323,28 @@ public class MessengerApiService : IDisposable
 
         var response = await ExecuteWithRefreshAsync(async () =>
         {
-            return await _client.GetAcceptedRoomsAsync(request);
-        });
+            return await _client.GetAcceptedRoomsAsync(request, cancellationToken: ct);
+        }, ct);
 
         foreach (var item in response.Data)
         {
             if (item.Accepted)
             {
-                await HandleRoomAcceptAsync(new IncomeNewRoomAccept { RoomId = item.Id, PublicKey = item.PublicKey });
+                await HandleRoomAcceptAsync(new IncomeNewRoomAccept { RoomId = item.Id, PublicKey = item.PublicKey }, ct);
             }
         }
-
-        await db.SaveChangesAsync();
     }
 
-    public async Task<List<LocalRoom>> GetLocalRoomsAsync()
+    public async Task<List<LocalRoom>> GetLocalRoomsAsync(CancellationToken ct = default)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync();
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
-        var rooms = await db.Rooms.ToListAsync();
+        var rooms = await db.Rooms.ToListAsync(ct);
 
         return rooms;
     }
 
-    private async Task<T> ExecuteWithRefreshAsync<T>(Func<Task<T>> action)
+    private async Task<T> ExecuteWithRefreshAsync<T>(Func<Task<T>> action, CancellationToken ct = default)
     {
         try
         {
@@ -349,7 +352,7 @@ public class MessengerApiService : IDisposable
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
         {
-            var refreshResult = await RefreshAsync();
+            var refreshResult = await RefreshAsync(ct);
             if (!refreshResult.Success)
             {
                 throw;
@@ -358,8 +361,300 @@ public class MessengerApiService : IDisposable
         }
     }
 
+    public async Task<SendStatus> SendMessageAsync(Message message, CancellationToken ct = default)
+    {
+        return await ExecuteWithRefreshAsync(async () =>
+        {
+            var request = new MessageRequest
+            {
+                Auth = GetAuthHeader(),
+                Msg = message
+            };
+            return await _client.SendMessageAsync(request, cancellationToken: ct);
+        }, ct);
+    }
+
+    public async IAsyncEnumerable<(Message Msg, Func<ulong, Task> AckAsync)> SubscribeOnMessagesAsync(
+        Guid roomId,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            using var call = _client.SubscribeOnMessages(cancellationToken: ct);
+            using var writeLock = new SemaphoreSlim(1, 1);
+
+            await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
+            {
+                Init = new SubscribeRoomRequest
+                {
+                    Auth = GetAuthHeader(),
+                    RoomId = roomId.ToString(),
+                }
+            }, ct);
+
+            async Task AckAsync(ulong deliveryTag)
+            {
+                await writeLock.WaitAsync(ct);
+                try
+                {
+                    await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
+                    {
+                        Ack = new AckMessages { UpToDeliveryTag = deliveryTag }
+                    }, ct);
+                }
+                finally
+                {
+                    writeLock.Release();
+                }
+            }
+
+            var stream = call.ResponseStream;
+
+            while (true)
+            {
+                Message currentMessage;
+                try
+                {
+                    if (!await stream.MoveNext(ct))
+                    {
+                        yield break;
+                    }
+                    currentMessage = stream.Current;
+                }
+                catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+                {
+                    var refreshResult = await RefreshAsync(ct);
+                    if (!refreshResult.Success)
+                    {
+                        throw;
+                    }
+                    break;
+                }
+
+                yield return (currentMessage, AckAsync);
+            }
+        }
+    }
+
+    public async Task<SendStatus> CloseRoomOnServerAsync(Guid roomId, CancellationToken ct = default)
+    {
+        return await ExecuteWithRefreshAsync(async () =>
+        {
+            var request = new RoomActionRequest
+            {
+                Auth = GetAuthHeader(),
+                RoomId = roomId.ToString()
+            };
+            return await _client.CloseRoomAsync(request, cancellationToken: ct);
+        }, ct);
+    }
+
+    private readonly string _appDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "MessengerClient");
+
+    private string UserDir
+    {
+        get
+        {
+            var login = DbFactory().Login ?? throw new InvalidOperationException("Required login for get user directory.");
+            return Path.Combine(_appDir, login);
+        }
+    }
+
+    private string DownloadsDir => Path.Combine(UserDir, "Files");
+
+    public string GetDownloadsDirectory()
+    {
+        var downloadsDir = DownloadsDir;
+        Directory.CreateDirectory(downloadsDir);
+        return downloadsDir;
+    }
+
+    public async Task<List<LocalMessage>> GetLocalMessagesAsync(Guid roomId, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return await db.Messages
+            .Where(m => m.RoomId == roomId)
+            .OrderBy(m => m.Timestamp)
+            .ToListAsync(ct);
+    }
+
+    public async Task SaveLocalMessageAsync(LocalMessage message, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+
+        if (await db.Messages.AnyAsync(m => m.Id == message.Id, ct))
+            return;
+
+        db.Messages.Add(message);
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task CloseAndRemoveLocalRoomAsync(Guid roomId, CancellationToken ct = default)
+    {
+        await CloseRoomOnServerAsync(roomId, ct);
+
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId, ct);
+        if (room is not null)
+        {
+            room.CloseRoom();
+            db.Rooms.Remove(room);
+            await db.SaveChangesAsync(ct);
+        }
+    }
+
+    public async Task SendTextMessageAsync(Guid roomId, MessageItem item, CancellationToken ct)
+    {
+        item.State = MessageTransferState.Uploading;
+        item.Progress = 50;
+
+        byte[] textBytes = Encoding.UTF8.GetBytes(item.TextContent ?? string.Empty);
+
+        var msg = new Message
+        {
+            RoomId = roomId.ToString(),
+            Iv = ByteString.Empty,
+            TextMsg = new TextMessage
+            {
+                Text = ByteString.CopyFrom(textBytes)
+            }
+        };
+
+        var status = await SendMessageAsync(msg, ct);
+        if (!status.Success)
+        {
+            throw new Exception(status.Message);
+        }
+
+        item.Progress = 100;
+        item.State = MessageTransferState.Completed;
+
+        await SaveLocalMessageAsync(new LocalMessage
+        {
+            Id = item.Id,
+            RoomId = roomId,
+            IsIncoming = false,
+            ContentType = MessageContentType.Text,
+            State = MessageTransferState.Completed,
+            TextContent = item.TextContent,
+            Timestamp = item.Timestamp
+        }, ct);
+    }
+
+    public async Task SendFileMessageAsync(Guid roomId, string sourceFilePath, MessageItem item, CancellationToken ct)
+    {
+        string fileId = item.Id.ToString();
+        item.State = MessageTransferState.Uploading;
+
+        byte[] nameBytes = Encoding.UTF8.GetBytes(item.FileName ?? "file");
+
+        const int fragSize = 64 * 1024;
+        await using var fs = new FileStream(sourceFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        long totalSize = fs.Length;
+        uint totalFrags = (uint)Math.Max(1, (fs.Length + fragSize - 1) / fragSize);
+
+        var fileDescriptionMsg = new Message
+        {
+            RoomId = roomId.ToString(),
+            Iv = ByteString.Empty,
+            FileDescription = new FileDescription
+            {
+                Meta = new FileMeta
+                {
+                    FileId = fileId,
+                    TotalFrags = totalFrags,
+                    TotalEncryptedSize = totalSize,
+                },
+                EncryptedFilename = ByteString.CopyFrom(nameBytes)
+            }
+        };
+
+        var status = await SendMessageAsync(fileDescriptionMsg, ct);
+        if (!status.Success)
+        {
+            throw new Exception(status.Message);
+        }
+
+        byte[] buffer = new byte[fragSize];
+
+        for (uint i = 0; i < totalFrags; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            int bytesRead = await fs.ReadAsync(buffer.AsMemory(0, fragSize), ct);
+
+            var fragMsg = new Message
+            {
+                RoomId = roomId.ToString(),
+                Iv = ByteString.Empty,
+                FileFrag = new FileFragment
+                {
+                    Meta = new FileMeta
+                    {
+                        FileId = fileId,
+                        FragIndex = i,
+                        TotalFrags = totalFrags,
+                        TotalEncryptedSize = totalSize,
+                    },
+                    Data = ByteString.CopyFrom(buffer, 0, bytesRead)
+                }
+            };
+
+            var fragStatus = await SendMessageAsync(fragMsg, ct);
+            if (!fragStatus.Success)
+            {
+                throw new Exception(fragStatus.Message);
+            }
+
+            item.Progress = 100.0 * (i + 1) / totalFrags;
+        }
+
+        Directory.CreateDirectory(DownloadsDir);
+        string storedPath = Path.Combine(DownloadsDir, $"{fileId}_{item.FileName}");
+        File.Copy(sourceFilePath, storedPath, overwrite: true);
+
+        item.LocalFilePath = storedPath;
+        item.State = MessageTransferState.Completed;
+
+        var localMsg = new LocalMessage
+        {
+            Id = item.Id,
+            RoomId = roomId,
+            IsIncoming = false,
+            ContentType = item.ContentType,
+            State = MessageTransferState.Completed,
+            FileName = item.FileName,
+            LocalFilePath = storedPath,
+            FileSize = item.FileSize,
+            Timestamp = DateTime.UtcNow,
+        };
+
+        await SaveLocalMessageAsync(localMsg, ct);
+
+        item.Timestamp = localMsg.Timestamp;
+    }
+
+    public async Task DeleteLocalMessageAsync(Guid id, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var msg = await db.Messages.FirstOrDefaultAsync(m => m.Id == id, ct);
+        if (msg is not null)
+        {
+            db.Messages.Remove(msg);
+            await db.SaveChangesAsync(ct);
+        }
+    }
+
+    private bool _disposed = false;
+
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+
         _channel.Dispose();
     }
 }

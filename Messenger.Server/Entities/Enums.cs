@@ -10,6 +10,7 @@
     public enum RoomStatus
     {
         PendingHandshake = 1,
-        Active = 2
+        Active = 2,
+        Closed = 3
     }
 }

@@ -17,21 +17,6 @@ namespace Messenger.Client.Data.Configs
                 .IsRequired()
                 .HasMaxLength(64);
 
-            builder.Property(r => r.CipherAlgorithm)
-                .IsRequired();
-
-            builder.Property(r => r.CryptMode)
-                .IsRequired();
-
-            builder.Property(r => r.PaddingMode)
-                .IsRequired();
-
-            builder.Property(r => r.Status)
-                .IsRequired();
-
-            builder.Property(r => r.IsConnected)
-                .IsRequired();
-
             builder.Property(r => r.SessionKey)
                 .HasMaxLength(256);
 

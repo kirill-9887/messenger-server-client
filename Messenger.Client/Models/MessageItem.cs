@@ -1,0 +1,99 @@
+﻿using CommunityToolkit.Mvvm.ComponentModel;
+using Messenger.Client.Entities;
+using System;
+using System.IO;
+using System.Threading;
+
+namespace Messenger.Client.Models;
+
+public partial class MessageItem : ObservableObject
+{
+    public Guid Id { get; set; }
+    public Guid RoomId { get; set; }
+    public bool IsIncoming { get; set; }
+    public DateTime Timestamp { get; set; }
+
+    public MessageContentType ContentType { get; set; }
+
+    public bool IsText => ContentType == MessageContentType.Text;
+    public bool IsImage => ContentType == MessageContentType.Image;
+    public bool IsFile => ContentType == MessageContentType.File;
+
+    [ObservableProperty]
+    private string? _textContent;
+
+    [ObservableProperty]
+    private string? _fileName;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanOpen))]
+    private string? _localFilePath;
+
+    public long FileSize { get; set; }
+    public string FormattedFileSize => FormatBytes(FileSize);
+
+    [ObservableProperty]
+    private double _progress;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsInProgress))]
+    [NotifyPropertyChangedFor(nameof(CanCancel))]
+    [NotifyPropertyChangedFor(nameof(CanOpen))]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
+    private MessageTransferState _state;
+
+    public bool IsInProgress => State is MessageTransferState.Encrypting
+                                      or MessageTransferState.Uploading
+                                      or MessageTransferState.Downloading
+                                      or MessageTransferState.Decrypting;
+
+    public bool CanCancel => IsInProgress && ctSourse != null;
+
+    public bool CanOpen => State == MessageTransferState.Completed
+                                 && !string.IsNullOrEmpty(LocalFilePath)
+                                 && File.Exists(LocalFilePath);
+
+    public string StatusText => State switch
+    {
+        MessageTransferState.Encrypting => $"Encrypting... {Progress:F0}%",
+        MessageTransferState.Uploading => $"Sending... {Progress:F0}%",
+        MessageTransferState.Downloading => $"Receiving... {Progress:F0}%",
+        MessageTransferState.Decrypting => $"Decrypting... {Progress:F0}%",
+        MessageTransferState.Completed => Timestamp.ToLocalTime().ToString("HH:mm"),
+        MessageTransferState.Canceled => "Cancelled",
+        MessageTransferState.Failed => "Failed",
+        _ => string.Empty
+    };
+
+    public CancellationTokenSource? ctSourse { get; set; }
+
+    public void CancelTransfer()
+    {
+        if (CanCancel)
+        {
+            ctSourse?.Cancel();
+            State = MessageTransferState.Canceled;
+        }
+    }
+
+    public static MessageContentType DetectContentType(string fileName)
+    {
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        return ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".webp" or ".bmp"
+            ? MessageContentType.Image
+            : MessageContentType.File;
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        string[] suffixes = ["Б", "КБ", "МБ", "ГБ"];
+        int i = 0;
+        double dblBytes = bytes;
+        while (dblBytes >= 1024 && i < suffixes.Length - 1)
+        {
+            dblBytes /= 1024;
+            i++;
+        }
+        return $"{dblBytes:0.##} {suffixes[i]}";
+    }
+}

@@ -1,4 +1,5 @@
-﻿using Grpc.Core;
+﻿using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
 using Isopoh.Cryptography.Argon2;
 using Messenger.Core.Cryptography.Enums;
 using Messenger.Server.Data;
@@ -8,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Messenger.Server.Services;
 
-public class MessengerGrpcService(AppDbContext db, SessionManager sessions, ContactEventManager contactEvents) : MessengerService.MessengerServiceBase
+public class MessengerGrpcService(AppDbContext db, SessionManager sessions, ContactEventManager contactEvents, RabbitMqBrokerService broker) : MessengerService.MessengerServiceBase
 {
     public override async Task<SendStatus> Register(AuthRequest request, ServerCallContext context)
     {
@@ -516,5 +517,153 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
                        c.Status == ContactStatus.Accepted)
            .Select(c => c.RequesterId == userId ? c.AddresseeId : c.RequesterId)
            .ToListAsync(context.CancellationToken);
+    }
+
+    public override async Task<SendStatus> SendMessage(MessageRequest request, ServerCallContext context)
+    {
+        var userId = await GetUserIdOrNullAsync(request.Auth)
+            ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
+
+        if (!Guid.TryParse(request.Msg.RoomId, out var roomId))
+        {
+            return new SendStatus { Success = false, Message = "Invalid room ID." };
+        }
+
+        var room = await db.Rooms
+            .Where(r => r.Id == roomId && (r.RequesterId == userId || r.AccepterId == userId))
+            .FirstOrDefaultAsync(context.CancellationToken);
+
+        if (room is null || room.Status != RoomStatus.Active)
+        {
+            return new SendStatus { Success = false, Message = "Room is not active or does not exist." };
+        }
+
+        request.Msg.Id = Guid.NewGuid().ToString();
+        request.Msg.SentAt = Timestamp.FromDateTime(DateTime.UtcNow);
+
+        Guid recipientId = room.RequesterId == userId ? room.AccepterId : room.RequesterId;
+
+        await broker.PublishMessageAsync(roomId, recipientId, request.Msg, context.CancellationToken);
+
+        return new SendStatus { Success = true };
+    }
+
+    public override async Task SubscribeOnMessages(
+        IAsyncStreamReader<SubscribeRoomClientMessage> requestStream,
+        IServerStreamWriter<Message> responseStream,
+        ServerCallContext context)
+    {
+        if (!await requestStream.MoveNext(context.CancellationToken) ||
+            requestStream.Current.PayloadCase != SubscribeRoomClientMessage.PayloadOneofCase.Init)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Expected init message."));
+        }
+
+        var init = requestStream.Current.Init;
+
+        var userId = await GetUserIdOrNullAsync(init.Auth)
+            ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
+
+        if (!Guid.TryParse(init.RoomId, out var roomId))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid room ID."));
+        }
+
+        var room = await db.Rooms
+            .Where(r => r.Id == roomId && (r.RequesterId == userId || r.AccepterId == userId))
+            .FirstOrDefaultAsync(context.CancellationToken);
+
+        if (room is null)
+        {
+            throw new RpcException(new Status(StatusCode.NotFound, "Room not found or access denied."));
+        }
+
+        if (room.Status == RoomStatus.Closed)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "Room is closed."));
+        }
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        var writeLock = new SemaphoreSlim(1, 1);
+        int ackReaderStarted = 0;
+
+        try
+        {
+            await broker.ConsumeMessagesAsync(
+                roomId,
+                userId,
+                async (msg, ackUpToAsync) =>
+                {
+                    if (Interlocked.Exchange(ref ackReaderStarted, 1) == 0)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                while (await requestStream.MoveNext(linkedCts.Token))
+                                {
+                                    if (requestStream.Current.PayloadCase == SubscribeRoomClientMessage.PayloadOneofCase.Ack)
+                                    {
+                                        await ackUpToAsync(requestStream.Current.Ack.UpToDeliveryTag);
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                                linkedCts.Cancel();
+                            }
+                        }, linkedCts.Token);
+                    }
+                    await writeLock.WaitAsync(linkedCts.Token);
+                    try
+                    {
+                        await responseStream.WriteAsync(msg, linkedCts.Token);
+                    }
+                    finally
+                    {
+                        writeLock.Release();
+                    }
+                },
+                linkedCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            linkedCts.Cancel();
+        }
+    }
+
+    public override async Task<SendStatus> CloseRoom(RoomActionRequest request, ServerCallContext context)
+    {
+        var userId = await GetUserIdOrNullAsync(request.Auth)
+            ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
+
+        if (!Guid.TryParse(request.RoomId, out var roomId))
+            return new SendStatus { Success = false, Message = "Invalid room ID." };
+
+        var room = await db.Rooms
+            .FirstOrDefaultAsync(r => r.Id == roomId && (r.RequesterId == userId || r.AccepterId == userId), context.CancellationToken);
+
+        if (room is null)
+        {
+            return new SendStatus { Success = false, Message = "Room not found." };
+        }
+
+        if (room.Status == RoomStatus.Closed)
+        {
+            await broker.DeleteRoomQueuesAsync(room.Id, room.RequesterId, room.AccepterId, context.CancellationToken);
+
+            db.Rooms.Remove(room);
+            await db.SaveChangesAsync(context.CancellationToken);
+        }
+        else
+        {
+            room.Status = RoomStatus.Closed;
+            await db.SaveChangesAsync(context.CancellationToken);
+        }
+
+        return new SendStatus { Success = true };
     }
 }
