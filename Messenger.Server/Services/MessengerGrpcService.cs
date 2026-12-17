@@ -669,6 +669,11 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
         {
             room.Status = RoomStatus.Closed;
             await db.SaveChangesAsync(context.CancellationToken);
+
+            await contactEvents.NotifyAsync(room.AccepterId == userId ? room.RequesterId : room.AccepterId, new ContactEvent
+            {
+                RoomWasClosed = new RoomWasClosed { RoomId = roomId.ToString() }
+            });
         }
 
         return new SendStatus { Success = true };

@@ -65,6 +65,10 @@ message ContactWasDeleted {
   string login = 1;
 }
 
+message RoomWasClosed {
+  string room_id = 1;
+}
+
 message ContactEvent {
   oneof event {
     IncomeContactRequest request = 1;
@@ -73,6 +77,7 @@ message ContactEvent {
 
     IncomeNewRoomRequest new_room_request = 4;
     IncomeNewRoomAccept new_room_accept = 5;
+    RoomWasClosed room_was_closed = 6;
   }
 }
 

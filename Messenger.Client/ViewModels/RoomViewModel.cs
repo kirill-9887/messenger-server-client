@@ -31,6 +31,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     private readonly int _fragSize = 64 * 1024;
 
     public LocalRoomItem RoomItem { get; }
+
     public ObservableCollection<MessageItem> Messages { get; } = new();
 
     [ObservableProperty]
@@ -56,8 +57,12 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
     private async Task InitializeRoomAsync(LocalRoomItem room, CancellationToken ct = default)
     {
-        await _apiService.LoadCipher(room.Id, ct);
         await LoadHistoryAsync(ct);
+
+        if (RoomItem.Status is LocalRoomStatus.Closed)
+            return;
+
+        await _apiService.LoadCipher(room.Id, ct);
         await DecryptInterruptedAsync(ct);
         await RestoreIncompleteDownloadsAsync(ct);
 
@@ -325,9 +330,18 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is OperationCanceledException or RpcException { StatusCode: StatusCode.Cancelled })
         {
             shouldReconnect = false;
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.FailedPrecondition)
+        {
+            shouldReconnect = false;
+            await _apiService.MarkRoomClosedAsync(RoomItem.Id, cts.Token);
+            Dispatcher.UIThread.Post(() =>
+            {
+                RoomItem.Status = LocalRoomStatus.Closed;
+            });
         }
         catch (RpcException ex)
         {

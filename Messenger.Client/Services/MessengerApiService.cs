@@ -149,7 +149,7 @@ public class MessengerApiService : IDisposable
     }
 
     public async IAsyncEnumerable<ContactEvent> SubscribeOnContactEventsAsync(
-    [EnumeratorCancellation] CancellationToken ct = default)
+        [EnumeratorCancellation] CancellationToken ct = default)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -533,6 +533,17 @@ public class MessengerApiService : IDisposable
 
         db.Messages.Add(message);
         await db.SaveChangesAsync(ct);
+    }
+
+    public async Task MarkRoomClosedAsync(Guid roomId, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId, ct);
+        if (room is not null)
+        {
+            room.CloseRoom();
+            await db.SaveChangesAsync(ct);
+        }
     }
 
     public async Task CloseAndRemoveLocalRoomAsync(Guid roomId, CancellationToken ct = default)

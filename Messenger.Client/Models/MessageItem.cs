@@ -1,4 +1,5 @@
-﻿using CommunityToolkit.Mvvm.ComponentModel;
+﻿using Avalonia.Media.Imaging;
+using CommunityToolkit.Mvvm.ComponentModel;
 using Messenger.Client.Entities;
 using System;
 using System.IO;
@@ -13,7 +14,11 @@ public partial class MessageItem : ObservableObject
     public bool IsIncoming { get; set; }
     public DateTime Timestamp { get; set; }
 
-    public MessageContentType ContentType { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsText))]
+    [NotifyPropertyChangedFor(nameof(IsImage))]
+    [NotifyPropertyChangedFor(nameof(IsFile))]
+    public MessageContentType _contentType;
 
     public bool IsText => ContentType == MessageContentType.Text;
     public bool IsImage => ContentType == MessageContentType.Image;
@@ -27,12 +32,14 @@ public partial class MessageItem : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanOpen))]
+    [NotifyPropertyChangedFor(nameof(ImageBitmap))]
     private string? _localFilePath;
 
     public long FileSize { get; set; }
     public string FormattedFileSize => FormatBytes(FileSize);
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
     private double _progress;
 
     [ObservableProperty]
@@ -40,6 +47,7 @@ public partial class MessageItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(CanCancel))]
     [NotifyPropertyChangedFor(nameof(CanOpen))]
     [NotifyPropertyChangedFor(nameof(StatusText))]
+    [NotifyPropertyChangedFor(nameof(ImageBitmap))]
     private MessageTransferState _state;
 
     public bool IsInProgress => State is MessageTransferState.Encrypting
@@ -52,6 +60,24 @@ public partial class MessageItem : ObservableObject
     public bool CanOpen => State == MessageTransferState.Completed
                                  && !string.IsNullOrEmpty(LocalFilePath)
                                  && File.Exists(LocalFilePath);
+
+    private Bitmap? _cachedBitmap;
+    public Bitmap? ImageBitmap
+    {
+        get
+        {
+            if (!IsImage || State != MessageTransferState.Completed || string.IsNullOrEmpty(LocalFilePath)
+                || !File.Exists(LocalFilePath))
+                return null;
+
+            if (_cachedBitmap == null)
+            {
+                using var stream = File.OpenRead(LocalFilePath);
+                _cachedBitmap = Bitmap.DecodeToWidth(stream, 400);
+            }
+            return _cachedBitmap;
+        }
+    }
 
     public string StatusText => State switch
     {
@@ -86,7 +112,7 @@ public partial class MessageItem : ObservableObject
 
     private static string FormatBytes(long bytes)
     {
-        string[] suffixes = ["Б", "КБ", "МБ", "ГБ"];
+        string[] suffixes = ["B", "KB", "MB", "GB"];
         int i = 0;
         double dblBytes = bytes;
         while (dblBytes >= 1024 && i < suffixes.Length - 1)

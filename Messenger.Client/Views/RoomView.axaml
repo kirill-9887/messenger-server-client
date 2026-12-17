@@ -54,11 +54,14 @@
                                            IsVisible="{Binding IsText}"/>
 
                                 <StackPanel Spacing="6" IsVisible="{Binding IsImage}">
-                                    <Image Source="{Binding LocalFilePath}"
-                                           MaxHeight="280"
-                                           Stretch="Uniform"
-                                           IsVisible="{Binding CanOpen}"/>
-                                    <TextBlock Text="{Binding FileName}" FontSize="12" Foreground="#AAA"/>
+                                    <Border CornerRadius="8"
+                                            ClipToBounds="True"
+                                            IsVisible="{Binding IsImage}"
+                                            MaxWidth="300"
+                                            MaxHeight="300">
+                                        <Image Source="{Binding ImageBitmap}"
+                                               Stretch="Uniform"/>
+                                    </Border>
                                 </StackPanel>
 
                                 <Border Background="#1C1C1C" CornerRadius="6" Padding="10" IsVisible="{Binding IsFile}">
@@ -100,7 +103,12 @@
             </ItemsControl>
         </ScrollViewer>
 
-        <Border Grid.Row="2" Background="#1E1E1E" BorderBrush="#333" BorderThickness="0 1 0 0" Padding="12">
+        <Border Grid.Row="2"
+                Background="#1E1E1E"
+                BorderBrush="#333"
+                BorderThickness="0 1 0 0"
+                Padding="12"
+                IsVisible="{Binding RoomItem.IsActive}">
             <DockPanel>
                 <Button DockPanel.Dock="Left"
                         Content="📎"
@@ -115,9 +123,20 @@
                         Command="{Binding SendTextCommand}"
                         IsDefault="True"/>
                 <TextBox Text="{Binding MessageText}"
-                         PlaceholderText="Введите сообщение..."
+                         PlaceholderText="Input message..."
                          AcceptsReturn="False"/>
             </DockPanel>
+        </Border>
+        <Border Grid.Row="2" 
+                Background="#1E1E1E" 
+                BorderBrush="#333" 
+                BorderThickness="0 1 0 0" 
+                Padding="16"
+                IsVisible="{Binding !RoomItem.IsActive}">
+            <TextBlock Text="This room has been closed. You can no longer send messages."
+                        Foreground="#888"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"/>
         </Border>
     </Grid>
 </UserControl>

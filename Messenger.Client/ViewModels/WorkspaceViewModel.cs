@@ -341,6 +341,17 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
                     ShowNotification($"Unexpected error: {ex.Message}");
                 }
                 break;
+
+            case ContactEvent.EventOneofCase.RoomWasClosed:
+                try
+                {
+                    var roomId = Guid.Parse(ev.RoomWasClosed.RoomId);
+                    await _apiService.MarkRoomClosedAsync(roomId, ct);
+                    var roomItem = Rooms.FirstOrDefault(r => r.Id == roomId);
+                    roomItem?.Status = LocalRoomStatus.Closed;
+                }
+                catch { }
+                break;
         }
     }
 
@@ -524,7 +535,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
 
     partial void OnSelectedRoomChanged(LocalRoomItem? value)
     {
-        if (value is null || value.Status != LocalRoomStatus.Ready)
+        if (value is null)
         {
             CurrentRoom = null;
             return;
