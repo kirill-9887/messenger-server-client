@@ -98,11 +98,24 @@ message Contacts {
   repeated Contact contacts = 1;
 }
 
-
 enum CipherAlgorithmEnum {
   CIPHER_ALGORITHM_UNSPECIFIED = 0;
-  CIPHER_ALGORITHM_RC5 = 1;
-  CIPHER_ALGORITHM_SERPENT = 2;
+
+  CIPHER_ALGORITHM_RC5_16_12 = 1;
+  CIPHER_ALGORITHM_RC5_16_16 = 2;
+  CIPHER_ALGORITHM_RC5_16_32 = 3;
+
+  CIPHER_ALGORITHM_RC5_32_12 = 4;
+  CIPHER_ALGORITHM_RC5_32_16 = 5;
+  CIPHER_ALGORITHM_RC5_32_32 = 6;
+
+  CIPHER_ALGORITHM_RC5_64_12 = 7;
+  CIPHER_ALGORITHM_RC5_64_16 = 8;
+  CIPHER_ALGORITHM_RC5_64_32 = 9;
+
+  CIPHER_ALGORITHM_SERPENT_128 = 10;
+  CIPHER_ALGORITHM_SERPENT_192 = 11;
+  CIPHER_ALGORITHM_SERPENT_256 = 12;
 }
 
 enum CipherModeEnum {
@@ -134,9 +147,10 @@ message NewRoomOutgoingRequest {
   Auth auth = 1;
   string login = 2;
   CipherAlgorithmEnum cipher_algo = 3;
-  CipherModeEnum cipher_mode = 4;
-  PaddingModeEnum padding_mode = 5;
-  DhParams dh_params = 6;
+  int32 key_size = 4;
+  CipherModeEnum cipher_mode = 5;
+  PaddingModeEnum padding_mode = 6;
+  DhParams dh_params = 7;
 }
 
 message NewRoomOutgoingResponse {
@@ -147,9 +161,10 @@ message IncomeNewRoomRequest {
   string room_id = 1;
   string login = 2;
   CipherAlgorithmEnum cipher_algo = 3;
-  CipherModeEnum cipher_mode = 4;
-  PaddingModeEnum padding_mode = 5;
-  DhParams dh_params = 6;
+  int32 key_size = 4;
+  CipherModeEnum cipher_mode = 5;
+  PaddingModeEnum padding_mode = 6;
+  DhParams dh_params = 7;
 }
 
 message AcceptRoomRequest {

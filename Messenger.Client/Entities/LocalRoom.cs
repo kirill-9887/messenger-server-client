@@ -9,8 +9,9 @@ namespace Messenger.Client.Entities
         public required string Login { get; set; }
 
         public CipherAlgorithm CipherAlgorithm { get; set; }
+        public int KeySize { get; set; }
         public CryptMode CryptMode { get; set; }
-        public PaddingMode PaddingMode { get; set; }
+        public PaddMode PaddingMode { get; set; }
 
         public LocalRoomStatus Status { get; set; }
 

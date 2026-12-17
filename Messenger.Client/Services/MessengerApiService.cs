@@ -4,9 +4,12 @@ using Grpc.Net.Client;
 using Messenger.Client.Entities;
 using Messenger.Client.Models;
 using Messenger.Core.Cryptography.Enums;
+using Messenger.Core.Cryptography.Implementations;
+using Messenger.Core.Cryptography.Interfaces;
 using Messenger.ServiceContracts;
 using Microsoft.EntityFrameworkCore;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -31,6 +34,8 @@ public class MessengerApiService : IDisposable
 
     public string? AccessToken { get; private set; }
     public string? RefreshToken { get; private set; }
+
+    private ConcurrentDictionary<Guid, ICipher> _roomIdToCipher = new();
 
     public MessengerApiService(UserDatabaseManager dbFactory, string serverUrl)
     {
@@ -180,13 +185,16 @@ public class MessengerApiService : IDisposable
     public async Task<LocalRoom> SendNewRoomRequestAsync(
         string login,
         CipherAlgorithm cipherAlgo,
+        int keySize,
         CryptMode cipherMode,
-        PaddingMode paddingMode,
+        PaddMode paddingMode,
         CancellationToken ct = default)
     {
         var p = DiffieHellman.GenerateSafePrime(128);
         var g = DiffieHellman.FindPrimitiveRoot(p);
         var dh = new DiffieHellman(p, g);
+
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
         var response = await ExecuteWithRefreshAsync(async () =>
         {
@@ -195,6 +203,7 @@ public class MessengerApiService : IDisposable
                 Auth = GetAuthHeader(),
                 Login = login,
                 CipherAlgo = (CipherAlgorithmEnum)cipherAlgo,
+                KeySize = keySize,
                 CipherMode = (CipherModeEnum)cipherMode,
                 PaddingMode = (PaddingModeEnum)paddingMode,
                 DhParams = new DhParams
@@ -217,6 +226,7 @@ public class MessengerApiService : IDisposable
             Id = Guid.Parse(response.RoomId),
             Login = login,
             CipherAlgorithm = cipherAlgo,
+            KeySize = keySize,
             CryptMode = cipherMode,
             PaddingMode = paddingMode,
             Status = LocalRoomStatus.Pending,
@@ -226,24 +236,28 @@ public class MessengerApiService : IDisposable
             DhG = g.ToString(),
         };
 
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
         db.Rooms.Add(localRoom);
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(CancellationToken.None);
 
         return localRoom;
     }
 
     public async Task<SendStatus> SendRoomAcceptRequestAsync(IncomeNewRoomRequest incomeRequest, CancellationToken ct = default)
     {
+        var roomId = Guid.Parse(incomeRequest.RoomId);
+
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
+
+        await db.Rooms.Where(r => r.Id == roomId).ExecuteDeleteAsync(ct);
 
         var room = new LocalRoom
         {
-            Id = Guid.Parse(incomeRequest.RoomId),
+            Id = roomId,
             Login = incomeRequest.Login,
             CipherAlgorithm = (CipherAlgorithm)incomeRequest.CipherAlgo,
+            KeySize = incomeRequest.KeySize,
             CryptMode = (CryptMode)incomeRequest.CipherMode,
-            PaddingMode = (PaddingMode)incomeRequest.PaddingMode,
+            PaddingMode = (PaddMode)incomeRequest.PaddingMode,
             DhP = incomeRequest.DhParams.P,
             DhG = incomeRequest.DhParams.G,
             OtherPublicKey = incomeRequest.DhParams.PublicKey,
@@ -251,6 +265,13 @@ public class MessengerApiService : IDisposable
         };
 
         var dh = new DiffieHellman(BigInteger.Parse(room.DhP), BigInteger.Parse(room.DhG));
+        dh.ComputeSharedSecret(BigInteger.Parse(room.OtherPublicKey));
+        var symmetricKey = dh.DeriveSymmetricKey(room.KeySize);
+
+        room.CompleteHandshake(symmetricKey);
+
+        db.Rooms.Add(room);
+        await db.SaveChangesAsync(ct);
 
         var request = new AcceptRoomRequest
         {
@@ -264,24 +285,11 @@ public class MessengerApiService : IDisposable
             return await _client.SendRoomAcceptAsync(request, cancellationToken: ct);
         }, ct);
 
-        if (!response.Success)
-        {
-            return response;
-        }
-
-        dh.ComputeSharedSecret(BigInteger.Parse(room.OtherPublicKey));
-        var symmetricKey = dh.DeriveSymmetricKey(16);
-
-        room.CompleteHandshake(symmetricKey);
-
-        db.Rooms.Add(room);
-
-        await db.SaveChangesAsync(ct);
-
         return response;
     }
 
-    public async Task<bool> HandleRoomAcceptAsync(IncomeNewRoomAccept request, CancellationToken ct = default)
+    public async Task<bool> HandleRoomAcceptAsync(IncomeNewRoomAccept request,
+        CancellationToken ct = default)
     {
         var roomId = Guid.Parse(request.RoomId);
 
@@ -292,13 +300,13 @@ public class MessengerApiService : IDisposable
             .FirstOrDefaultAsync(ct);
 
         if (room is null)
-        {
             return false;
-        }
 
-        var dh = new DiffieHellman(BigInteger.Parse(room.DhP), BigInteger.Parse(room.DhG), BigInteger.Parse(room.PrivateKey));
+        var dh = new DiffieHellman(BigInteger.Parse(room.DhP!), BigInteger.Parse(room.DhG!),
+            BigInteger.Parse(room.PrivateKey!));
+
         dh.ComputeSharedSecret(BigInteger.Parse(request.PublicKey));
-        var symmetricKey = dh.DeriveSymmetricKey(16);
+        var symmetricKey = dh.DeriveSymmetricKey(room.KeySize);
 
         room.CompleteHandshake(symmetricKey);
 
@@ -374,65 +382,101 @@ public class MessengerApiService : IDisposable
         }, ct);
     }
 
-    public async IAsyncEnumerable<(Message Msg, Func<ulong, Task> AckAsync)> SubscribeOnMessagesAsync(
-        Guid roomId,
-        [EnumeratorCancellation] CancellationToken ct = default)
+    public async Task LoadCipher(Guid roomId, CancellationToken ct = default)
     {
-        while (!ct.IsCancellationRequested)
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var roomData = await db.Rooms
+            .Where(r => r.Id == roomId)
+            .Select(r => new { r.CipherAlgorithm, r.SessionKey })
+            .FirstOrDefaultAsync(ct);
+
+        if (roomData.CipherAlgorithm.IsRC5())
         {
-            using var call = _client.SubscribeOnMessages(cancellationToken: ct);
-            using var writeLock = new SemaphoreSlim(1, 1);
+            _roomIdToCipher[roomId] = new RC5(roomData.CipherAlgorithm.GetWordSizeBits(),
+                                              roomData.CipherAlgorithm.GetRoundsCount());
+        }
+        else if (roomData.CipherAlgorithm.IsSerpent())
+        {
+            throw new NotSupportedException();
+        }
+        else
+        {
+            throw new NotSupportedException();
+        }
 
-            await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
-            {
-                Init = new SubscribeRoomRequest
-                {
-                    Auth = GetAuthHeader(),
-                    RoomId = roomId.ToString(),
-                }
-            }, ct);
+        _roomIdToCipher[roomId].GenerateRoundKeys(roomData.SessionKey);
+        Array.Clear(roomData.SessionKey);
+    }
 
-            async Task AckAsync(ulong deliveryTag)
+    public async IAsyncEnumerable<(Message Msg, Func<ulong, Task> AckAsync)> SubscribeOnMessagesAsync(
+        Guid roomId, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
             {
-                await writeLock.WaitAsync(ct);
-                try
+                using var call = _client.SubscribeOnMessages(cancellationToken: ct);
+                using var writeLock = new SemaphoreSlim(1, 1);
+
+                await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
                 {
-                    await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
+                    Init = new SubscribeRoomRequest
                     {
-                        Ack = new AckMessages { UpToDeliveryTag = deliveryTag }
-                    }, ct);
-                }
-                finally
+                        Auth = GetAuthHeader(),
+                        RoomId = roomId.ToString(),
+                    }
+                }, ct);
+
+                async Task AckAsync(ulong deliveryTag)
                 {
-                    writeLock.Release();
+                    await writeLock.WaitAsync(ct);
+                    try
+                    {
+                        await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
+                        {
+                            Ack = new AckMessages { UpToDeliveryTag = deliveryTag }
+                        }, ct);
+                    }
+                    finally
+                    {
+                        writeLock.Release();
+                    }
+                }
+
+                var stream = call.ResponseStream;
+
+                while (true)
+                {
+                    Message currentMessage;
+                    try
+                    {
+                        if (!await stream.MoveNext(ct))
+                        {
+                            yield break;
+                        }
+                        currentMessage = stream.Current;
+                    }
+                    catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+                    {
+                        var refreshResult = await RefreshAsync(ct);
+                        if (!refreshResult.Success)
+                        {
+                            throw;
+                        }
+                        break;
+                    }
+
+                    yield return (currentMessage, AckAsync);
                 }
             }
-
-            var stream = call.ResponseStream;
-
-            while (true)
+        }
+        finally
+        {
+            if (_roomIdToCipher.TryRemove(roomId, out var cipher))
             {
-                Message currentMessage;
-                try
-                {
-                    if (!await stream.MoveNext(ct))
-                    {
-                        yield break;
-                    }
-                    currentMessage = stream.Current;
-                }
-                catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
-                {
-                    var refreshResult = await RefreshAsync(ct);
-                    if (!refreshResult.Success)
-                    {
-                        throw;
-                    }
-                    break;
-                }
-
-                yield return (currentMessage, AckAsync);
+                (cipher as IDisposable)?.Dispose();
             }
+
         }
     }
 
@@ -495,13 +539,13 @@ public class MessengerApiService : IDisposable
     {
         await CloseRoomOnServerAsync(roomId, ct);
 
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId, ct);
+        await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
+        var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId, CancellationToken.None);
         if (room is not null)
         {
             room.CloseRoom();
             db.Rooms.Remove(room);
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(CancellationToken.None);
         }
     }
 
@@ -540,101 +584,158 @@ public class MessengerApiService : IDisposable
             State = MessageTransferState.Completed,
             TextContent = item.TextContent,
             Timestamp = item.Timestamp
-        }, ct);
+        }, CancellationToken.None);
     }
 
-    public async Task SendFileMessageAsync(Guid roomId, string sourceFilePath, MessageItem item, CancellationToken ct)
+    public async Task SendFileMessageAsync(Guid roomId, CryptMode mode, PaddMode paddMode,
+        string sourceFilePath, MessageItem item, CancellationToken ct)
     {
         string fileId = item.Id.ToString();
-        item.State = MessageTransferState.Uploading;
+        string destFilePath = Path.Combine(Path.GetTempPath(), $"{fileId}.enc");
 
-        byte[] nameBytes = Encoding.UTF8.GetBytes(item.FileName ?? "file");
-
-        const int fragSize = 64 * 1024;
-        await using var fs = new FileStream(sourceFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-
-        long totalSize = fs.Length;
-        uint totalFrags = (uint)Math.Max(1, (fs.Length + fragSize - 1) / fragSize);
-
-        var fileDescriptionMsg = new Message
+        try
         {
-            RoomId = roomId.ToString(),
-            Iv = ByteString.Empty,
-            FileDescription = new FileDescription
+            item.State = MessageTransferState.Encrypting;
+            double lastReported = -1;
+            var progress = item is not null ? new Progress<double>(percent =>
             {
-                Meta = new FileMeta
+                if (percent - lastReported >= 0.5 || percent >= 100.0)
                 {
-                    FileId = fileId,
-                    TotalFrags = totalFrags,
-                    TotalEncryptedSize = totalSize,
-                },
-                EncryptedFilename = ByteString.CopyFrom(nameBytes)
-            }
-        };
-
-        var status = await SendMessageAsync(fileDescriptionMsg, ct);
-        if (!status.Success)
-        {
-            throw new Exception(status.Message);
-        }
-
-        byte[] buffer = new byte[fragSize];
-
-        for (uint i = 0; i < totalFrags; i++)
-        {
-            ct.ThrowIfCancellationRequested();
-
-            int bytesRead = await fs.ReadAsync(buffer.AsMemory(0, fragSize), ct);
-
-            var fragMsg = new Message
-            {
-                RoomId = roomId.ToString(),
-                Iv = ByteString.Empty,
-                FileFrag = new FileFragment
-                {
-                    Meta = new FileMeta
-                    {
-                        FileId = fileId,
-                        FragIndex = i,
-                        TotalFrags = totalFrags,
-                        TotalEncryptedSize = totalSize,
-                    },
-                    Data = ByteString.CopyFrom(buffer, 0, bytesRead)
+                    lastReported = percent;
+                    item.Progress = percent;
                 }
+            }) : null;
+
+            var cipher = _roomIdToCipher[roomId];
+            var encryptor = new SymmetricEncryptor(cipher, mode, paddMode, null);
+            var ivByteString = encryptor.IV is null ? ByteString.Empty : ByteString.CopyFrom(encryptor.IV);
+
+            await Task.Run(() => encryptor.EncryptFileAsync(sourceFilePath, destFilePath, progress, ct), ct);
+
+            item.State = MessageTransferState.Uploading;
+
+            byte[] nameBytes = Encoding.UTF8.GetBytes(item.FileName ?? "file");
+
+            const int fragSize = 64 * 1024;
+            await using var fs = new FileStream(destFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            {
+                long totalSize = fs.Length;
+                uint totalFrags = (uint)Math.Max(1, (fs.Length + fragSize - 1) / fragSize);
+
+                var fileDescriptionMsg = new Message
+                {
+                    RoomId = roomId.ToString(),
+                    Iv = ivByteString,
+                    FileDescription = new FileDescription
+                    {
+                        Meta = new FileMeta
+                        {
+                            FileId = fileId,
+                            TotalFrags = totalFrags,
+                            TotalEncryptedSize = totalSize,
+                        },
+                        EncryptedFilename = ByteString.CopyFrom(nameBytes)
+                    }
+                };
+
+                var status = await SendMessageAsync(fileDescriptionMsg, ct);
+                if (!status.Success)
+                {
+                    throw new Exception(status.Message);
+                }
+
+                byte[] buffer = new byte[fragSize];
+
+                for (uint i = 0; i < totalFrags; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    int bytesRead = await fs.ReadAsync(buffer.AsMemory(0, fragSize), ct);
+
+                    var fragMsg = new Message
+                    {
+                        RoomId = roomId.ToString(),
+                        Iv = ivByteString,
+                        FileFrag = new FileFragment
+                        {
+                            Meta = new FileMeta
+                            {
+                                FileId = fileId,
+                                FragIndex = i,
+                                TotalFrags = totalFrags,
+                                TotalEncryptedSize = totalSize,
+                            },
+                            Data = ByteString.CopyFrom(buffer, 0, bytesRead)
+                        }
+                    };
+
+                    var fragStatus = await SendMessageAsync(fragMsg, ct);
+                    if (!fragStatus.Success)
+                    {
+                        throw new Exception(fragStatus.Message);
+                    }
+
+                    item.Progress = 100.0 * (i + 1) / totalFrags;
+                }
+            }
+
+            Directory.CreateDirectory(DownloadsDir);
+            string storedPath = Path.Combine(DownloadsDir, $"{fileId}_{item.FileName}");
+            File.Copy(sourceFilePath, storedPath, overwrite: true);
+
+            item.LocalFilePath = storedPath;
+            item.State = MessageTransferState.Completed;
+
+            var localMsg = new LocalMessage
+            {
+                Id = item.Id,
+                RoomId = roomId,
+                IsIncoming = false,
+                ContentType = item.ContentType,
+                State = MessageTransferState.Completed,
+                FileName = item.FileName,
+                LocalFilePath = storedPath,
+                FileSize = item.FileSize,
+                Timestamp = DateTime.UtcNow,
             };
 
-            var fragStatus = await SendMessageAsync(fragMsg, ct);
-            if (!fragStatus.Success)
-            {
-                throw new Exception(fragStatus.Message);
-            }
+            await SaveLocalMessageAsync(localMsg, CancellationToken.None);
 
-            item.Progress = 100.0 * (i + 1) / totalFrags;
+            item.Timestamp = localMsg.Timestamp;
         }
-
-        Directory.CreateDirectory(DownloadsDir);
-        string storedPath = Path.Combine(DownloadsDir, $"{fileId}_{item.FileName}");
-        File.Copy(sourceFilePath, storedPath, overwrite: true);
-
-        item.LocalFilePath = storedPath;
-        item.State = MessageTransferState.Completed;
-
-        var localMsg = new LocalMessage
+        finally
         {
-            Id = item.Id,
-            RoomId = roomId,
-            IsIncoming = false,
-            ContentType = item.ContentType,
-            State = MessageTransferState.Completed,
-            FileName = item.FileName,
-            LocalFilePath = storedPath,
-            FileSize = item.FileSize,
-            Timestamp = DateTime.UtcNow,
-        };
+            if (File.Exists(destFilePath))
+            {
+                File.Delete(destFilePath);
+            }
+        }
+    }
 
-        await SaveLocalMessageAsync(localMsg, ct);
+    public async Task DecryptFileAsync(Guid roomId, CryptMode mode, PaddMode paddMode, byte[]? iv,
+        string sourceFilePath, string destFilePath, IProgress<double>? progress, CancellationToken ct = default)
+    {
+        try
+        {
+            var cipher = _roomIdToCipher[roomId];
 
-        item.Timestamp = localMsg.Timestamp;
+            var encryptor = new SymmetricEncryptor(cipher, mode, paddMode, iv);
+
+            await Task.Run(() => encryptor.DecryptFileAsync(sourceFilePath, destFilePath, progress, ct), ct);
+
+            if (File.Exists(sourceFilePath))
+            {
+                File.Delete(sourceFilePath);
+            }
+        }
+        catch
+        {
+            if (File.Exists(destFilePath))
+            {
+                File.Delete(destFilePath);
+            }
+            throw;
+        }
     }
 
     public async Task DeleteLocalMessageAsync(Guid id, CancellationToken ct = default)

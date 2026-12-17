@@ -21,7 +21,7 @@ using System.Threading.Tasks;
 
 namespace Messenger.Client.ViewModels;
 
-public partial class RoomViewModel : ViewModelBase, IDisposable
+public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 {
     private readonly MessengerApiService _apiService;
     private readonly Action<string, int> _notify;
@@ -36,7 +36,7 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private string _messageText = string.Empty;
 
-    private void Notify(string message, int durationMs = 3000)
+    private void Notify(string message, int durationMs = 10000)
         => _notify(message, durationMs);
 
 
@@ -51,12 +51,15 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
         _notify = notify;
         _onRoomClosed = onRoomClosed;
 
-        _ = InitializeRoomAsync(_roomCts.Token);
+        _ = InitializeRoomAsync(room, _roomCts.Token);
     }
 
-    private async Task InitializeRoomAsync(CancellationToken ct = default)
+    private async Task InitializeRoomAsync(LocalRoomItem room, CancellationToken ct = default)
     {
+        await _apiService.LoadCipher(room.Id, ct);
         await LoadHistoryAsync(ct);
+        await DecryptInterruptedAsync(ct);
+        await RestoreIncompleteDownloadsAsync(ct);
 
         int retryDelaySeconds = 2;
 
@@ -123,6 +126,166 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private async Task DecryptInterruptedAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            await using var db = await _apiService.DbFactory().CreateDbContextAsync(ct);
+
+            var pendingMessages = await db.Messages
+                .Where(m => m.RoomId == RoomItem.Id && m.State == MessageTransferState.Decrypting)
+                .ToListAsync(ct);
+
+            if (pendingMessages.Count == 0)
+                return;
+
+            bool hasFailedChanges = false;
+
+            foreach (var msg in pendingMessages)
+            {
+                var encPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{msg.Id}.enc");
+                var uiItem = Messages.FirstOrDefault(m => m.Id == msg.Id);
+
+                if (File.Exists(encPath) && msg.FileName is not null)
+                {
+                    string safeName = Path.GetFileName(msg.FileName);
+                    var finalPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{msg.Id}_{safeName}");
+                    _ = ResumeDecryptSingleFileAsync(msg.Id, msg.Iv, safeName, encPath, finalPath, uiItem, ct);
+                }
+                else
+                {
+                    msg.State = MessageTransferState.Failed;
+                    hasFailedChanges = true;
+                    if (uiItem is not null)
+                    {
+                        Dispatcher.UIThread.Post(() => uiItem.State = MessageTransferState.Failed);
+                    }
+                }
+            }
+
+            if (hasFailedChanges)
+            {
+                await db.SaveChangesAsync(ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Notify($"Failed to resume decryption: {ex.Message}");
+        }
+    }
+
+    private async Task ResumeDecryptSingleFileAsync(Guid messageId, byte[]? iv, string safeName,
+        string encPath, string finalPath, MessageItem? uiItem, CancellationToken ct)
+    {
+        try
+        {
+            double lastReported = -1;
+            var progress = uiItem is not null ? new Progress<double>(percent =>
+            {
+                if (percent - lastReported >= 0.5 || percent >= 100.0)
+                {
+                    lastReported = percent;
+                    uiItem.Progress = percent;
+                }
+            }) : null;
+
+            await _apiService.DecryptFileAsync(
+                RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
+                iv, encPath, finalPath, progress, ct);
+
+            await using var db = await _apiService.DbFactory().CreateDbContextAsync(CancellationToken.None);
+            await db.Messages
+                .Where(m => m.Id == messageId)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(m => m.LocalFilePath, finalPath)
+                    .SetProperty(m => m.State, MessageTransferState.Completed),
+                    CancellationToken.None);
+
+            if (uiItem is not null)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    uiItem.LocalFilePath = finalPath;
+                    uiItem.ContentType = MessageItem.DetectContentType(safeName);
+                    uiItem.State = MessageTransferState.Completed;
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                await using var db = await _apiService.DbFactory().CreateDbContextAsync(CancellationToken.None);
+                await db.Messages
+                    .Where(m => m.Id == messageId)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(m => m.State, MessageTransferState.Failed),
+                        CancellationToken.None);
+            }
+            catch { }
+
+            if (uiItem is not null)
+            {
+                Dispatcher.UIThread.Post(() => uiItem.State = MessageTransferState.Failed);
+            }
+            Notify($"Failed to decrypt file: {ex.Message}");
+        }
+    }
+
+    private async Task RestoreIncompleteDownloadsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            await using var db = await _apiService.DbFactory().CreateDbContextAsync(ct);
+
+            var downloadingMessages = await db.Messages
+                .Where(m => m.RoomId == RoomItem.Id && m.State == MessageTransferState.Downloading)
+                .ToListAsync(ct);
+
+            if (downloadingMessages.Count == 0)
+                return;
+
+            var downloadsDir = _apiService.GetDownloadsDirectory();
+
+            foreach (var msg in downloadingMessages)
+            {
+                var uiItem = Messages.FirstOrDefault(m => m.Id == msg.Id);
+                if (uiItem is null)
+                    continue;
+
+                var meta = new FileMeta
+                {
+                    FileId = msg.Id.ToString(),
+                    TotalFrags = msg.TotalFrags,
+                    TotalEncryptedSize = msg.FileSize
+                };
+
+                var fileState = new IncomingFileState(meta, uiItem,
+                    msg.ReceivedBitset, downloadsDir)
+                {
+                    FileName = msg.FileName,
+                    LastActivityUtc = DateTime.UtcNow
+                };
+
+                if (meta.TotalFrags > 0)
+                {
+                    uiItem.Progress = 100.0 * fileState.ReceivedFrags / meta.TotalFrags;
+                }
+
+                _incomingFiles.TryAdd(meta.FileId, fileState);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Notify($"Failed to restore incomplete downloads: {ex.Message}");
+        }
+    }
+
     private async Task<bool> ListenIncomingMessagesAsync(
         CancellationTokenSource cts,
         Action onConnected)
@@ -153,16 +316,11 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
                         break;
 
                     case Message.EventOneofCase.FileDescription:
-                        await HandleIncomingFileDescriptionAsync(msg, cts.Token);
-                        await ackAsync(msg.DeliveryTag);
+                        await HandleIncomingFileDescriptionAsync(msg, ackAsync, cts.Token);
                         break;
 
                     case Message.EventOneofCase.FileFrag:
-                        bool checkpointSaved = await HandleIncomingFileFragmentAsync(msg, cts.Token);
-                        if (checkpointSaved)
-                        {
-                            await ackAsync(msg.DeliveryTag);
-                        }
+                        await HandleIncomingFileFragmentAsync(msg, ackAsync, cts.Token);
                         break;
                 }
             }
@@ -225,14 +383,21 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
         });
     }
 
-    private async Task HandleIncomingFileDescriptionAsync(Message msg, CancellationToken ct)
+    private async Task HandleIncomingFileDescriptionAsync(Message msg, Func<ulong, Task> ack, CancellationToken ct)
     {
-        await FlushAllIncomeFiles(ct);
-
         string fileId = msg.FileDescription.Meta.FileId;
         string fileName = Encoding.UTF8.GetString(msg.FileDescription.EncryptedFilename.Span);
 
         var fileState = await GetOrAddFileState(msg.FileDescription.Meta, msg.SentAt, ct);
+        if (fileState is null)
+        {
+            await FlushAllIncomeFiles(ct);
+            await ack(msg.DeliveryTag);
+            return;
+        }
+        fileState.AckCallback = ack;
+        fileState.LastDeliveryTag = msg.DeliveryTag;
+
         fileState.FileName = fileName;
         var contentType = MessageItem.DetectContentType(fileName);
         fileState.LastActivityUtc = DateTime.UtcNow;
@@ -251,6 +416,8 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
             }
         }
 
+        await FlushAllIncomeFiles(ct);
+
         Dispatcher.UIThread.Post(() =>
         {
             fileState.UiItem.FileName = fileName;
@@ -267,9 +434,23 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
             item.Value.FlushToDisk();
             await SaveCheckpointAsync(item.Value, ct);
         }
+
+        var maxState = _incomingFiles.Values
+            .Where(f => f.AckCallback is not null && f.LastDeliveryTag > 0)
+            .MaxBy(f => f.LastDeliveryTag);
+
+        if (maxState is not null)
+        {
+            ulong tagToAck = maxState.LastDeliveryTag;
+            foreach (var item in _incomingFiles.Values)
+            {
+                item.LastDeliveryTag = 0;
+            }
+            await maxState.AckCallback!(tagToAck);
+        }
     }
 
-    private async Task<bool> HandleIncomingFileFragmentAsync(Message msg, CancellationToken ct)
+    private async Task HandleIncomingFileFragmentAsync(Message msg, Func<ulong, Task> ack, CancellationToken ct)
     {
         var frag = msg.FileFrag;
         var meta = frag.Meta;
@@ -277,15 +458,24 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
         if (meta.TotalFrags <= 0 || meta.FragIndex < 0 || meta.FragIndex >= meta.TotalFrags)
         {
             await FlushAllIncomeFiles(ct);
-            return true;
+            await ack(msg.DeliveryTag);
+            return;
         }
 
         var fileState = await GetOrAddFileState(meta, msg.SentAt, ct);
+        if (fileState is null)
+        {
+            await FlushAllIncomeFiles(ct);
+            await ack(msg.DeliveryTag);
+            return;
+        }
+        fileState.AckCallback = ack;
+        fileState.LastDeliveryTag = msg.DeliveryTag;
 
         if (fileState.HasFragment((int)meta.FragIndex))
         {
             await FlushAllIncomeFiles(ct);
-            return true;
+            return;
         }
 
         long offset = meta.FragIndex * _fragSize;
@@ -296,8 +486,7 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
 
         if (shouldCheckpoint)
         {
-            fileState.FlushToDisk();
-            await SaveCheckpointAsync(fileState, ct);
+            await FlushAllIncomeFiles(ct);
         }
 
         double progress = 100.0 * received / meta.TotalFrags;
@@ -309,8 +498,6 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
 
         if (completed)
             await TryCompleteIncomingFileAsync(fileState, ct);
-
-        return shouldCheckpoint;
     }
 
     private async Task SaveCheckpointAsync(IncomingFileState fileState, CancellationToken ct)
@@ -322,13 +509,18 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
         await db.SaveChangesAsync(ct);
     }
 
-    private async Task<IncomingFileState> GetOrAddFileState(
+    private async Task<IncomingFileState?> GetOrAddFileState(
         FileMeta meta, Timestamp dateTime, CancellationToken ct = default)
     {
         var fileId = Guid.Parse(meta.FileId);
 
         await using var db = _apiService.DbFactory().CreateDbContext();
         var msg = await db.Messages.Where(m => m.Id == fileId).FirstOrDefaultAsync(ct);
+
+        if (msg is not null && msg.State is not MessageTransferState.Downloading)
+        {
+            return null;
+        }
 
         if (msg is null)
         {
@@ -410,39 +602,79 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
         if (Interlocked.Exchange(ref fileState.IsFinalizing, 1) == 1)
             return;
 
+        string? encPath = null;
+        LocalMessage? localMsg = null;
+
         try
         {
-            string safeName = Path.GetFileName(fileState.FileName);
-            string finalPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{fileState.FileId}_{safeName}");
-
             fileState.Dispose();
-            File.Move(fileState.TempPath, finalPath, overwrite: true);
 
-            var contentType = MessageItem.DetectContentType(safeName);
+            encPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{fileState.FileId}.enc");
+            File.Move(fileState.TempPath, encPath, overwrite: true);
 
             await using var db = await _apiService.DbFactory().CreateDbContextAsync(ct);
-            var localMsg = await db.Messages
+            localMsg = await db.Messages
                 .Where(m => m.Id == fileState.FileId)
-                .FirstOrDefaultAsync(ct);
+                .FirstOrDefaultAsync(ct) ?? throw new InvalidOperationException();
 
-            if (localMsg is not null)
-            {
-                localMsg.State = MessageTransferState.Completed;
-                localMsg.LocalFilePath = finalPath;
-                localMsg.ReceivedBitset = null;
-                await db.SaveChangesAsync(ct);
-            }
+            localMsg.State = MessageTransferState.Decrypting;
+            localMsg.ReceivedBitset = null;
+            await db.SaveChangesAsync(CancellationToken.None);
 
             Dispatcher.UIThread.Post(() =>
             {
-                fileState.UiItem.LocalFilePath = finalPath;
-                fileState.UiItem.Progress = 100;
-                fileState.UiItem.State = MessageTransferState.Completed;
+                fileState.UiItem.Progress = 0;
+                fileState.UiItem.State = MessageTransferState.Decrypting;
                 fileState.UiItem.Timestamp = localMsg?.Timestamp ?? DateTime.UtcNow;
             });
+
+            string safeName = Path.GetFileName(fileState.FileName);
+            var finalPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{fileState.FileId}_{safeName}");
+
+            double lastReported = -1;
+            var progress = fileState.UiItem is not null ? new Progress<double>(percent =>
+            {
+                if (percent - lastReported >= 0.5 || percent >= 100.0)
+                {
+                    lastReported = percent;
+                    fileState.UiItem.Progress = percent;
+                }
+            }) : null;
+
+            await _apiService.DecryptFileAsync(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
+                localMsg.Iv, encPath, finalPath, progress, ct);
+
+            localMsg.LocalFilePath = finalPath;
+            localMsg.State = MessageTransferState.Completed;
+            await db.SaveChangesAsync(CancellationToken.None);
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                fileState.UiItem.State = MessageTransferState.Completed;
+                fileState.UiItem.LocalFilePath = finalPath;
+                fileState.UiItem.ContentType = MessageItem.DetectContentType(safeName);
+            });
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception ex)
         {
+            if (encPath is not null && File.Exists(encPath))
+            {
+                File.Delete(encPath);
+            }
+            if (localMsg is not null)
+            {
+                try
+                {
+                    await using var db = await _apiService.DbFactory().CreateDbContextAsync(CancellationToken.None);
+                    await db.Messages
+                        .Where(m => m.Id == fileState.FileId)
+                        .ExecuteUpdateAsync(s => s.SetProperty(m => m.State, MessageTransferState.Failed), CancellationToken.None);
+                }
+                catch { }
+            }
             Dispatcher.UIThread.Post(() => fileState.UiItem.State = MessageTransferState.Failed);
             Notify($"Failed to save file: {ex.Message}");
         }
@@ -472,6 +704,7 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
                         if (Interlocked.Exchange(ref fileState.IsFinalizing, 1) == 1)
                             continue;
 
+                        await FlushAllIncomeFiles(ct);
                         if (_incomingFiles.TryRemove(item.Key, out var removed))
                         {
                             await RemoveIncompleteFileAsync(removed, ct);
@@ -612,7 +845,8 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await _apiService.SendFileMessageAsync(RoomItem.Id, sourceFilePath, item, sendingCts.Token);
+            await _apiService.SendFileMessageAsync(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
+                sourceFilePath, item, sendingCts.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException
                                    || (ex is RpcException { StatusCode: StatusCode.Cancelled }))
@@ -647,7 +881,7 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
         _disposed = true;
 
         _roomCts.Cancel();
-        _roomCts.Dispose();
+        //_roomCts.Dispose();
 
         foreach (var item in _incomingFiles)
         {
@@ -677,6 +911,8 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
         public int IsFinalizing;
         public SafeFileHandle Handle { get; }
         public DateTime LastActivityUtc { get; set; } = DateTime.UtcNow;
+        public Func<ulong, Task>? AckCallback { get; set; }
+        public ulong LastDeliveryTag { get; set; }
 
         public IncomingFileState(
             FileMeta meta,
@@ -693,7 +929,7 @@ public partial class RoomViewModel : ViewModelBase, IDisposable
             _receivedFrags = CountReceivedFrags();
             FileId = Guid.Parse(meta.FileId);
 
-            TempPath = Path.Combine(dirPath, $"in_{meta.FileId}.tmp");
+            TempPath = Path.Combine(dirPath, $"{meta.FileId}.enc.tmp");
             Directory.CreateDirectory(Path.GetDirectoryName(TempPath)!);
 
             Handle = File.OpenHandle(

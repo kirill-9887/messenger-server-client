@@ -363,6 +363,11 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
         var userId = await GetUserIdOrNullAsync(request.Auth)
             ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
 
+        if (!((CipherAlgorithm)request.CipherAlgo).IsValidKeySize(request.KeySize))
+        {
+            return new NewRoomOutgoingResponse();
+        }
+
         var userLogin = await db.Users
             .Where(u => u.Id == userId)
             .Select(u => u.Login)
@@ -389,8 +394,9 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
             RequesterId = userId,
             AccepterId = targetUserId,
             CipherAlgorithm = (CipherAlgorithm)request.CipherAlgo,
+            KeySize = request.KeySize,
             CryptMode = (CryptMode)request.CipherMode,
-            PaddingMode = (PaddingMode)request.PaddingMode,
+            PaddingMode = (PaddMode)request.PaddingMode,
             DhP = request.DhParams.P,
             DhG = request.DhParams.G,
             RequesterPublicKey = request.DhParams.PublicKey
@@ -406,6 +412,7 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
                 RoomId = room.Id.ToString(),
                 Login = userLogin,
                 CipherAlgo = (CipherAlgorithmEnum)room.CipherAlgorithm,
+                KeySize = room.KeySize,
                 CipherMode = (CipherModeEnum)room.CryptMode,
                 PaddingMode = (PaddingModeEnum)room.PaddingMode,
                 DhParams = new DhParams

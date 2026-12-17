@@ -109,9 +109,14 @@
                 <StackPanel Spacing="4">
                     <TextBlock Text="Cipher Algorithm" FontSize="12" Foreground="#AAA"/>
                     <ComboBox ItemsSource="{Binding AvailableCiphers}"
-                              SelectedItem="{Binding SelectedCipher}"
+                              SelectedItem="{Binding SelectedAlgorithm}"
                               HorizontalAlignment="Stretch"/>
                 </StackPanel>
+
+                <TextBlock Text="Key length (bits):" />
+                <ComboBox ItemsSource="{Binding AvailableKeySizes}"
+                          SelectedItem="{Binding SelectedKeySizeBits}"
+                          HorizontalAlignment="Stretch"/>
 
                 <StackPanel Spacing="4">
                     <TextBlock Text="Cipher Mode" FontSize="12" Foreground="#AAA"/>

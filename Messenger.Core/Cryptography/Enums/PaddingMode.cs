@@ -1,6 +1,6 @@
 ﻿namespace Messenger.Core.Cryptography.Enums;
 
-public enum PaddingMode
+public enum PaddMode
 {
     Zeros = 1,
     AnsiX923 = 2,

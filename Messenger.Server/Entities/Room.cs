@@ -14,9 +14,11 @@ namespace Messenger.Server.Entities
 
         public CipherAlgorithm CipherAlgorithm { get; set; }
 
+        public int KeySize { get; set; }
+
         public CryptMode CryptMode { get; set; }
 
-        public PaddingMode PaddingMode { get; set; }
+        public PaddMode PaddingMode { get; set; }
 
         public string? DhP { get; set; }
         public string? DhG { get; set; }

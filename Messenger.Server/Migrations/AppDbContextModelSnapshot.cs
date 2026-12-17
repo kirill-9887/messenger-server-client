@@ -77,6 +77,9 @@ namespace Messenger.Server.Migrations
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 
+                    b.Property<int>("KeySize")
+                        .HasColumnType("integer");
+
                     b.Property<int>("PaddingMode")
                         .HasColumnType("integer");
 

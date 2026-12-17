@@ -34,8 +34,9 @@ public partial class LocalRoomItem : ObservableObject
     public string Login { get; set; } = string.Empty;
 
     public CipherAlgorithm CipherAlgorithm { get; set; }
+    public int KeySize { get; set; }
     public CryptMode CryptMode { get; set; }
-    public PaddingMode PaddingMode { get; set; }
+    public PaddMode PaddingMode { get; set; }
 
     public bool IsActive => Status == LocalRoomStatus.Ready;
     public bool IsOutgoing => Status == LocalRoomStatus.Pending;

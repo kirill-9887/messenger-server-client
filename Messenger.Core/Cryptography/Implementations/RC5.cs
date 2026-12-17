@@ -20,13 +20,13 @@ public sealed class RC5 : ICipher, IDisposable
 
     public int BlockBits => _implementation.BlockBits;
 
-    public RC5(RC5WordSize wordSize = RC5WordSize.Bits32, int rounds = 12)
+    public RC5(int wordSize = 32, int rounds = 12)
     {
         _implementation = wordSize switch
         {
-            RC5WordSize.Bits16 => new RC5Core<ushort>(rounds, 0xB7E1, 0x9E37),
-            RC5WordSize.Bits32 => new RC5Core<uint>(rounds, 0xB7E15163, 0x9E3779B9),
-            RC5WordSize.Bits64 => new RC5Core<ulong>(rounds, 0xB7E151628AED2A6B, 0x9E3779B97F4A7C15),
+            16 => new RC5Core<ushort>(rounds, 0xB7E1, 0x9E37),
+            32 => new RC5Core<uint>(rounds, 0xB7E15163, 0x9E3779B9),
+            64 => new RC5Core<ulong>(rounds, 0xB7E151628AED2A6B, 0x9E3779B97F4A7C15),
             _ => throw new ArgumentOutOfRangeException(nameof(wordSize), "Permissible values ​​for w: 16, 32, or 64 bits.")
         };
     }

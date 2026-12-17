@@ -29,7 +29,7 @@ public class DiffieHellman
     public byte[] DeriveSymmetricKey(int keySizeBytes)
     {
         if (keySizeBytes <= 0 || keySizeBytes > 32)
-            throw new ArgumentOutOfRangeException(nameof(keySizeBytes), "Key size must be in (0, 32] bytes.");
+            throw new ArgumentOutOfRangeException(nameof(keySizeBytes), $"Key size must be in (0, 32] bytes (current: {keySizeBytes}).");
 
         byte[] secretBytes = SharedSecret.ToByteArray(isUnsigned: true, isBigEndian: true);
         byte[] hash = SHA256.HashData(secretBytes);

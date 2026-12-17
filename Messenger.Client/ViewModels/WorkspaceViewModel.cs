@@ -7,6 +7,7 @@ using Messenger.Client.Services;
 using Messenger.Core.Cryptography.Enums;
 using Messenger.ServiceContracts;
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
@@ -47,17 +48,23 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
     private string _targetRoomLogin = string.Empty;
 
     [ObservableProperty]
-    private CipherAlgorithm _selectedCipher = CipherAlgorithm.RC5;
+    private CipherAlgorithm _selectedAlgorithm = CipherAlgorithm.RC5_32_12;
+
+    [ObservableProperty]
+    private IReadOnlyList<int> _availableKeySizes = CipherAlgorithm.RC5_32_12.GetAvailableKeySizesBits();
+
+    [ObservableProperty]
+    private int _selectedKeySizeBits = 128;
 
     [ObservableProperty]
     private CryptMode _selectedMode = CryptMode.CBC;
 
     [ObservableProperty]
-    private PaddingMode _selectedPadding = PaddingMode.Pkcs7;
+    private PaddMode _selectedPadding = PaddMode.Pkcs7;
 
     public CipherAlgorithm[] AvailableCiphers { get; } = Enum.GetValues<CipherAlgorithm>();
     public CryptMode[] AvailableModes { get; } = Enum.GetValues<CryptMode>();
-    public PaddingMode[] AvailablePaddings { get; } = Enum.GetValues<PaddingMode>();
+    public PaddMode[] AvailablePaddings { get; } = Enum.GetValues<PaddMode>();
 
     private CancellationTokenSource? _notifyCts;
 
@@ -71,7 +78,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         _ = InitializeAndListenAsync(_streamCts.Token);
     }
 
-    private async void ShowNotification(string message, int durationMs = 3000)
+    private async void ShowNotification(string message, int durationMs = 10000)
     {
         if (_disposed) return;
 
@@ -95,6 +102,15 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         }
     }
 
+    partial void OnSelectedAlgorithmChanged(CipherAlgorithm value)
+    {
+        AvailableKeySizes = value.GetAvailableKeySizesBits();
+        if (!AvailableKeySizes.Contains(SelectedKeySizeBits))
+        {
+            SelectedKeySizeBits = AvailableKeySizes.Contains(128) ? 128 : AvailableKeySizes[0];
+        }
+    }
+
     private async Task UpdateRoomsListAsync(CancellationToken ct)
     {
         try
@@ -110,6 +126,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
                     Id = room.Id,
                     Login = room.Login,
                     CipherAlgorithm = room.CipherAlgorithm,
+                    KeySize = room.KeySize,
                     CryptMode = room.CryptMode,
                     PaddingMode = room.PaddingMode,
                     Status = room.Status,
@@ -278,8 +295,9 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
                             Id = Guid.Parse(request.RoomId),
                             Login = request.Login,
                             CipherAlgorithm = (CipherAlgorithm)request.CipherAlgo,
+                            KeySize = request.KeySize,
                             CryptMode = (CryptMode)request.CipherMode,
-                            PaddingMode = (PaddingMode)request.PaddingMode,
+                            PaddingMode = (PaddMode)request.PaddingMode,
                             Status = LocalRoomStatus.Ready,
                         });
                     }
@@ -459,7 +477,8 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         {
             var newRoom = await _apiService.SendNewRoomRequestAsync(
                 TargetRoomLogin,
-                SelectedCipher,
+                SelectedAlgorithm,
+                SelectedKeySizeBits / 8,
                 SelectedMode,
                 SelectedPadding,
                 linkedCts.Token);
@@ -469,6 +488,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
                 Id = newRoom.Id,
                 Login = newRoom.Login,
                 CipherAlgorithm = newRoom.CipherAlgorithm,
+                KeySize = newRoom.KeySize,
                 CryptMode = newRoom.CryptMode,
                 PaddingMode = newRoom.PaddingMode,
                 Status = newRoom.Status
