@@ -3,14 +3,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
-namespace Messenger.Core.Cryptography.Implementations;
-
-public enum RC5WordSize : byte
-{
-    Bits16 = 16,
-    Bits32 = 32,
-    Bits64 = 64,
-}
+namespace Messenger.Core.Cryptography.Implementations.RC5;
 
 public sealed class RC5 : ICipher, IDisposable
 {
