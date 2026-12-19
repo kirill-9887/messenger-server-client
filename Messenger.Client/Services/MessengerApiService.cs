@@ -37,6 +37,7 @@ public class MessengerApiService : IDisposable
 
     public string? AccessToken { get; private set; }
     public string? RefreshToken { get; private set; }
+    private readonly SemaphoreSlim _roomSyncLock = new(1, 1);
 
     private ConcurrentDictionary<Guid, ICipher> _roomIdToCipher = new();
 
@@ -197,97 +198,168 @@ public class MessengerApiService : IDisposable
         var g = DiffieHellman.FindPrimitiveRoot(p);
         var dh = new DiffieHellman(p, g);
 
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-
-        var response = await ExecuteWithRefreshAsync(async () =>
+        await _roomSyncLock.WaitAsync(ct);
+        try
         {
-            var request = new NewRoomOutgoingRequest
+            var response = await ExecuteWithRefreshAsync(async () =>
             {
-                Auth = GetAuthHeader(),
-                Login = login,
-                CipherAlgo = (CipherAlgorithmEnum)cipherAlgo,
-                KeySize = keySize,
-                CipherMode = (CipherModeEnum)cipherMode,
-                PaddingMode = (PaddingModeEnum)paddingMode,
-                DhParams = new DhParams
+                var request = new NewRoomOutgoingRequest
                 {
-                    P = p.ToString(),
-                    G = g.ToString(),
-                    PublicKey = dh.PublicKey.ToString()
-                }
+                    Auth = GetAuthHeader(),
+                    Login = login,
+                    CipherAlgo = (CipherAlgorithmEnum)cipherAlgo,
+                    KeySize = keySize,
+                    CipherMode = (CipherModeEnum)cipherMode,
+                    PaddingMode = (PaddingModeEnum)paddingMode,
+                    DhParams = new DhParams
+                    {
+                        P = p.ToString(),
+                        G = g.ToString(),
+                        PublicKey = dh.PublicKey.ToString()
+                    }
+                };
+                return await _client.SendNewRoomRequestAsync(request, cancellationToken: ct);
+            }, ct);
+
+            if (!Guid.TryParse(response.RoomId, out var roomId))
+            {
+                throw new Exception(message: "Failed to initialize room.");
+            }
+
+            await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
+
+            var existingRoom = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId, CancellationToken.None);
+            if (existingRoom is not null)
+            {
+                return existingRoom;
+            }
+
+            var localRoom = new LocalRoom
+            {
+                Id = Guid.Parse(response.RoomId),
+                Login = login,
+                CipherAlgorithm = cipherAlgo,
+                KeySize = keySize,
+                CryptMode = cipherMode,
+                PaddingMode = paddingMode,
+                Status = LocalRoomStatus.Pending,
+                IsConnected = true,
+                PrivateKey = dh.PrivateKey.ToString(),
+                DhP = p.ToString(),
+                DhG = g.ToString(),
             };
-            return await _client.SendNewRoomRequestAsync(request, cancellationToken: ct);
-        }, ct);
 
-        if (!Guid.TryParse(response.RoomId, out var roomId))
-        {
-            throw new Exception(message: "Failed to initialize room.");
+            db.Rooms.Add(localRoom);
+            await db.SaveChangesAsync(CancellationToken.None);
+
+            return localRoom;
         }
-
-        var localRoom = new LocalRoom
+        finally
         {
-            Id = Guid.Parse(response.RoomId),
-            Login = login,
-            CipherAlgorithm = cipherAlgo,
-            KeySize = keySize,
-            CryptMode = cipherMode,
-            PaddingMode = paddingMode,
-            Status = LocalRoomStatus.Pending,
-            IsConnected = true,
-            PrivateKey = dh.PrivateKey.ToString(),
-            DhP = p.ToString(),
-            DhG = g.ToString(),
-        };
-
-        db.Rooms.Add(localRoom);
-        await db.SaveChangesAsync(CancellationToken.None);
-
-        return localRoom;
+            _roomSyncLock.Release();
+        }
     }
 
     public async Task<SendStatus> SendRoomAcceptRequestAsync(IncomeNewRoomRequest incomeRequest, CancellationToken ct = default)
     {
         var roomId = Guid.Parse(incomeRequest.RoomId);
+        DiffieHellman dh;
+        byte[] symmetricKey;
 
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-
-        await db.Rooms.Where(r => r.Id == roomId).ExecuteDeleteAsync(ct);
-
-        var room = new LocalRoom
+        await _roomSyncLock.WaitAsync(ct);
+        try
         {
-            Id = roomId,
-            Login = incomeRequest.Login,
-            CipherAlgorithm = (CipherAlgorithm)incomeRequest.CipherAlgo,
-            KeySize = incomeRequest.KeySize,
-            CryptMode = (CryptMode)incomeRequest.CipherMode,
-            PaddingMode = (PaddMode)incomeRequest.PaddingMode,
-            DhP = incomeRequest.DhParams.P,
-            DhG = incomeRequest.DhParams.G,
-            OtherPublicKey = incomeRequest.DhParams.PublicKey,
-            Status = LocalRoomStatus.Ready,
-        };
+            await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
+            var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId, CancellationToken.None);
 
-        var dh = new DiffieHellman(BigInteger.Parse(room.DhP), BigInteger.Parse(room.DhG));
-        dh.ComputeSharedSecret(BigInteger.Parse(room.OtherPublicKey));
-        var symmetricKey = dh.DeriveSymmetricKey(room.KeySize);
+            if (room is not null && room.Status == LocalRoomStatus.Ready)
+            {
+                return new SendStatus { Success = true };
+            }
 
-        room.CompleteHandshake(symmetricKey);
+            if (room is not null && !string.IsNullOrEmpty(room.PrivateKey))
+            {
+                dh = new DiffieHellman(
+                    BigInteger.Parse(room.DhP!),
+                    BigInteger.Parse(room.DhG!),
+                    BigInteger.Parse(room.PrivateKey));
 
-        db.Rooms.Add(room);
-        await db.SaveChangesAsync(ct);
+                dh.ComputeSharedSecret(BigInteger.Parse(incomeRequest.DhParams.PublicKey));
+                symmetricKey = dh.DeriveSymmetricKey(room.KeySize);
+            }
+            else
+            {
+                var p = BigInteger.Parse(incomeRequest.DhParams.P);
+                var g = BigInteger.Parse(incomeRequest.DhParams.G);
+                dh = new DiffieHellman(p, g);
 
-        var request = new AcceptRoomRequest
+                dh.ComputeSharedSecret(BigInteger.Parse(incomeRequest.DhParams.PublicKey));
+                symmetricKey = dh.DeriveSymmetricKey(incomeRequest.KeySize);
+
+                if (room is null)
+                {
+                    room = new LocalRoom
+                    {
+                        Id = roomId,
+                        Login = incomeRequest.Login,
+                        CipherAlgorithm = (CipherAlgorithm)incomeRequest.CipherAlgo,
+                        KeySize = incomeRequest.KeySize,
+                        CryptMode = (CryptMode)incomeRequest.CipherMode,
+                        PaddingMode = (PaddMode)incomeRequest.PaddingMode,
+                        DhP = incomeRequest.DhParams.P,
+                        DhG = incomeRequest.DhParams.G,
+                        OtherPublicKey = incomeRequest.DhParams.PublicKey,
+                        PrivateKey = dh.PrivateKey.ToString(),
+                        Status = LocalRoomStatus.Pending,
+                    };
+                    db.Rooms.Add(room);
+                }
+                else
+                {
+                    room.PrivateKey = dh.PrivateKey.ToString();
+                    room.OtherPublicKey = incomeRequest.DhParams.PublicKey;
+                    room.Status = LocalRoomStatus.Pending;
+                }
+                await db.SaveChangesAsync(CancellationToken.None);
+            }
+        }
+        finally
         {
-            Auth = GetAuthHeader(),
-            RoomId = room.Id.ToString(),
-            PublicKey = dh.PublicKey.ToString(),
-        };
+            _roomSyncLock.Release();
+        }
 
         var response = await ExecuteWithRefreshAsync(async () =>
         {
+            var request = new AcceptRoomRequest
+            {
+                Auth = GetAuthHeader(),
+                RoomId = roomId.ToString(),
+                PublicKey = dh.PublicKey.ToString(),
+            };
             return await _client.SendRoomAcceptAsync(request, cancellationToken: ct);
         }, ct);
 
+        if (response.Success)
+        {
+            await _roomSyncLock.WaitAsync(CancellationToken.None);
+            try
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
+                var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId, CancellationToken.None);
+
+                if (room is not null && room.Status != LocalRoomStatus.Ready)
+                {
+                    room.CompleteHandshake(symmetricKey);
+                    await db.SaveChangesAsync(CancellationToken.None);
+                }
+            }
+            finally
+            {
+                _roomSyncLock.Release();
+            }
+        }
+
+        CryptographicOperations.ZeroMemory(symmetricKey);
         return response;
     }
 
@@ -296,44 +368,70 @@ public class MessengerApiService : IDisposable
     {
         var roomId = Guid.Parse(request.RoomId);
 
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        await _roomSyncLock.WaitAsync(ct);
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
 
-        var room = await db.Rooms
-            .Where(r => r.Id == roomId)
-            .FirstOrDefaultAsync(ct);
+            var room = await db.Rooms
+                .Where(r => r.Id == roomId)
+                .FirstOrDefaultAsync(CancellationToken.None);
 
-        if (room is null)
-            return false;
+            if (room is null)
+                return false;
 
-        var dh = new DiffieHellman(BigInteger.Parse(room.DhP!), BigInteger.Parse(room.DhG!),
-            BigInteger.Parse(room.PrivateKey!));
+            if (room.Status == LocalRoomStatus.Ready)
+                return true;
 
-        dh.ComputeSharedSecret(BigInteger.Parse(request.PublicKey));
-        var symmetricKey = dh.DeriveSymmetricKey(room.KeySize);
+            var dh = new DiffieHellman(
+                BigInteger.Parse(room.DhP!),
+                BigInteger.Parse(room.DhG!),
+                BigInteger.Parse(room.PrivateKey!));
 
-        room.CompleteHandshake(symmetricKey);
+            dh.ComputeSharedSecret(BigInteger.Parse(request.PublicKey));
+            var symmetricKey = dh.DeriveSymmetricKey(room.KeySize);
 
-        await db.SaveChangesAsync(ct);
+            room.CompleteHandshake(symmetricKey);
+            await db.SaveChangesAsync(CancellationToken.None);
 
-        return true;
+            CryptographicOperations.ZeroMemory(symmetricKey);
+            return true;
+        }
+        finally
+        {
+            _roomSyncLock.Release();
+        }
     }
 
     public async Task GetAcceptedRoomsAsync(CancellationToken ct = default)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        List<string> pendingRoomIds;
 
-        var pendingRooms = await db.Rooms
-            .Where(r => r.Status == LocalRoomStatus.Pending)
-            .ToListAsync(ct);
-
-        var request = new GetAcceptedRoomsRequest
+        await _roomSyncLock.WaitAsync(ct);
+        try
         {
-            Auth = GetAuthHeader(),
-        };
-        request.RoomsId.AddRange(pendingRooms.Select(r => r.Id.ToString()));
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            pendingRoomIds = await db.Rooms
+               .Where(r => r.Status == LocalRoomStatus.Pending)
+               .Select(r => r.Id.ToString())
+               .ToListAsync(ct);
+        }
+        finally
+        {
+            _roomSyncLock.Release();
+        }
+
+        if (pendingRoomIds.Count == 0)
+            return;
 
         var response = await ExecuteWithRefreshAsync(async () =>
         {
+            var request = new GetAcceptedRoomsRequest
+            {
+                Auth = GetAuthHeader(),
+            };
+            request.RoomsId.AddRange(pendingRoomIds);
+
             return await _client.GetAcceptedRoomsAsync(request, cancellationToken: ct);
         }, ct);
 
@@ -813,6 +911,7 @@ public class MessengerApiService : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        _roomSyncLock.Dispose();
         _channel.Dispose();
     }
 }
