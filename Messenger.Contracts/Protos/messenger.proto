@@ -245,7 +245,8 @@ message FileMeta {
 
 message FileDescription {
   FileMeta meta = 1;
-  bytes encrypted_filename = 2;
+  bytes iv = 2;
+  bytes encrypted_filename = 3;
 }
 
 message FileFragment {

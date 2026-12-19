@@ -5,6 +5,8 @@ using Messenger.Client.Entities;
 using Messenger.Client.Models;
 using Messenger.Core.Cryptography.Enums;
 using Messenger.Core.Cryptography.Implementations;
+using Messenger.Core.Cryptography.Implementations.RC5;
+using Messenger.Core.Cryptography.Implementations.Serpent;
 using Messenger.Core.Cryptography.Interfaces;
 using Messenger.ServiceContracts;
 using Microsoft.EntityFrameworkCore;
@@ -15,6 +17,7 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -390,6 +393,8 @@ public class MessengerApiService : IDisposable
             .Select(r => new { r.CipherAlgorithm, r.SessionKey })
             .FirstOrDefaultAsync(ct);
 
+        if (roomData is null) return;
+
         if (roomData.CipherAlgorithm.IsRC5())
         {
             _roomIdToCipher[roomId] = new RC5(roomData.CipherAlgorithm.GetWordSizeBits(),
@@ -397,15 +402,15 @@ public class MessengerApiService : IDisposable
         }
         else if (roomData.CipherAlgorithm.IsSerpent())
         {
-            throw new NotSupportedException();
+            _roomIdToCipher[roomId] = new Serpent();
         }
         else
         {
-            throw new NotSupportedException();
+            throw new NotSupportedException("Unknown cipher.");
         }
 
         _roomIdToCipher[roomId].GenerateRoundKeys(roomData.SessionKey);
-        Array.Clear(roomData.SessionKey);
+        CryptographicOperations.ZeroMemory(roomData.SessionKey);
     }
 
     public async IAsyncEnumerable<(Message Msg, Func<ulong, Task> AckAsync)> SubscribeOnMessagesAsync(
@@ -551,6 +556,40 @@ public class MessengerApiService : IDisposable
         await CloseRoomOnServerAsync(roomId, ct);
 
         await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
+
+        var roomFiles = await db.Messages
+            .Where(m => m.RoomId == roomId && m.ContentType != MessageContentType.Text)
+            .Select(m => new { m.Id, m.LocalFilePath })
+            .ToListAsync(CancellationToken.None);
+
+        var downloadsDir = DownloadsDir;
+
+        foreach (var file in roomFiles)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(file.LocalFilePath) && File.Exists(file.LocalFilePath))
+                {
+                    File.Delete(file.LocalFilePath);
+                }
+
+                var encTmpPath = Path.Combine(downloadsDir, $"{file.Id}.enc.tmp");
+                if (File.Exists(encTmpPath))
+                {
+                    File.Delete(encTmpPath);
+                }
+
+                var encPath = Path.Combine(downloadsDir, $"{file.Id}.enc");
+                if (File.Exists(encPath))
+                {
+                    File.Delete(encPath);
+                }
+            }
+            catch
+            {
+            }
+        }
+
         var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId, CancellationToken.None);
         if (room is not null)
         {
@@ -560,20 +599,23 @@ public class MessengerApiService : IDisposable
         }
     }
 
-    public async Task SendTextMessageAsync(Guid roomId, MessageItem item, CancellationToken ct)
+    public async Task SendTextMessageAsync(Guid roomId, CryptMode mode, PaddMode paddMode, MessageItem item, CancellationToken ct)
     {
         item.State = MessageTransferState.Uploading;
         item.Progress = 50;
 
         byte[] textBytes = Encoding.UTF8.GetBytes(item.TextContent ?? string.Empty);
 
+        var encryptor = new SymmetricEncryptor(_roomIdToCipher[roomId], mode, paddMode, null);
+        var encrypted = encryptor.EncryptBytes(textBytes, ct);
+
         var msg = new Message
         {
             RoomId = roomId.ToString(),
-            Iv = ByteString.Empty,
+            Iv = encryptor.IV is null ? ByteString.Empty : ByteString.CopyFrom(encryptor.IV),
             TextMsg = new TextMessage
             {
-                Text = ByteString.CopyFrom(textBytes)
+                Text = ByteString.CopyFrom(encrypted)
             }
         };
 
@@ -598,6 +640,13 @@ public class MessengerApiService : IDisposable
         }, CancellationToken.None);
     }
 
+    public byte[] DecryptTextMessage(Guid roomId, CryptMode mode, PaddMode paddMode,
+        byte[]? iv, byte[] textBytes, CancellationToken ct = default)
+    {
+        var encryptor = new SymmetricEncryptor(_roomIdToCipher[roomId], mode, paddMode, iv);
+        return encryptor.DecryptBytes(textBytes, ct);
+    }
+
     public async Task SendFileMessageAsync(Guid roomId, CryptMode mode, PaddMode paddMode,
         string sourceFilePath, MessageItem item, CancellationToken ct)
     {
@@ -607,21 +656,12 @@ public class MessengerApiService : IDisposable
         try
         {
             item.State = MessageTransferState.Encrypting;
-            double lastReported = -1;
-            var progress = item is not null ? new Progress<double>(percent =>
-            {
-                if (percent - lastReported >= 0.5 || percent >= 100.0)
-                {
-                    lastReported = percent;
-                    item.Progress = percent;
-                }
-            }) : null;
 
             var cipher = _roomIdToCipher[roomId];
             var encryptor = new SymmetricEncryptor(cipher, mode, paddMode, null);
             var ivByteString = encryptor.IV is null ? ByteString.Empty : ByteString.CopyFrom(encryptor.IV);
 
-            await Task.Run(() => encryptor.EncryptFileAsync(sourceFilePath, destFilePath, progress, ct), ct);
+            await Task.Run(() => encryptor.EncryptFileAsync(sourceFilePath, destFilePath, item.GetProgress(), ct), ct);
 
             item.State = MessageTransferState.Uploading;
 
@@ -632,6 +672,9 @@ public class MessengerApiService : IDisposable
             {
                 long totalSize = fs.Length;
                 uint totalFrags = (uint)Math.Max(1, (fs.Length + fragSize - 1) / fragSize);
+
+                var encryptorForName = new SymmetricEncryptor(cipher, mode, paddMode, null);
+                var encryptedNameBytes = encryptorForName.EncryptBytes(nameBytes);
 
                 var fileDescriptionMsg = new Message
                 {
@@ -645,7 +688,8 @@ public class MessengerApiService : IDisposable
                             TotalFrags = totalFrags,
                             TotalEncryptedSize = totalSize,
                         },
-                        EncryptedFilename = ByteString.CopyFrom(nameBytes)
+                        Iv = encryptorForName.IV is null ? ByteString.Empty : ByteString.CopyFrom(encryptorForName.IV),
+                        EncryptedFilename = ByteString.CopyFrom(encryptedNameBytes)
                     }
                 };
 
@@ -723,6 +767,13 @@ public class MessengerApiService : IDisposable
         }
     }
 
+    public byte[] DecryptFileName(Guid roomId, CryptMode mode, PaddMode paddMode,
+        byte[]? iv, byte[] nameBytes, CancellationToken ct = default)
+    {
+        var encryptor = new SymmetricEncryptor(_roomIdToCipher[roomId], mode, paddMode, iv);
+        return encryptor.DecryptBytes(nameBytes, ct);
+    }
+
     public async Task DecryptFileAsync(Guid roomId, CryptMode mode, PaddMode paddMode, byte[]? iv,
         string sourceFilePath, string destFilePath, IProgress<double>? progress, CancellationToken ct = default)
     {
@@ -749,15 +800,10 @@ public class MessengerApiService : IDisposable
         }
     }
 
-    public async Task DeleteLocalMessageAsync(Guid id, CancellationToken ct = default)
+    public async Task DeleteLocalTextMessageAsync(Guid id, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var msg = await db.Messages.FirstOrDefaultAsync(m => m.Id == id, ct);
-        if (msg is not null)
-        {
-            db.Messages.Remove(msg);
-            await db.SaveChangesAsync(ct);
-        }
+        await db.Messages.Where(m => m.Id == id).ExecuteDeleteAsync(ct);
     }
 
     private bool _disposed = false;

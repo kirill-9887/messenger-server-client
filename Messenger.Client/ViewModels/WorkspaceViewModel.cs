@@ -18,6 +18,7 @@ namespace Messenger.Client.ViewModels;
 public partial class WorkspaceViewModel : ViewModelBase, IDisposable
 {
     private readonly MessengerApiService _apiService;
+    private readonly FilePickerService _filePicker;
 
     private readonly Action _onLogout;
 
@@ -57,7 +58,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
     private int _selectedKeySizeBits = 128;
 
     [ObservableProperty]
-    private CryptMode _selectedMode = CryptMode.CBC;
+    private CryptMode _selectedMode = CryptMode.CTR;
 
     [ObservableProperty]
     private PaddMode _selectedPadding = PaddMode.Pkcs7;
@@ -68,9 +69,11 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
 
     private CancellationTokenSource? _notifyCts;
 
-    public WorkspaceViewModel(MessengerApiService apiService, string username, Action onLogout)
+    public WorkspaceViewModel(MessengerApiService apiService, FilePickerService filePicker,
+        string username, Action onLogout)
     {
         _apiService = apiService;
+        _filePicker = filePicker;
         CurrentLogin = username;
         _onLogout = onLogout;
 
@@ -544,7 +547,13 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         CurrentRoom = new RoomViewModel(
             value,
             _apiService,
+             _filePicker,
             ShowNotification,
+            disconnectedRoom =>
+            {
+                if (SelectedRoom == disconnectedRoom)
+                    SelectedRoom = null;
+            },
             closedRoom =>
             {
                 Rooms.Remove(closedRoom);

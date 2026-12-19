@@ -86,8 +86,8 @@ public partial class MessageItem : ObservableObject
         MessageTransferState.Downloading => $"Receiving... {Progress:F0}%",
         MessageTransferState.Decrypting => $"Decrypting... {Progress:F0}%",
         MessageTransferState.Completed => Timestamp.ToLocalTime().ToString("HH:mm"),
-        MessageTransferState.Canceled => "Cancelled",
-        MessageTransferState.Failed => "Failed",
+        MessageTransferState.Canceled => $"Cancelled {Timestamp.ToLocalTime().ToString("HH:mm")}",
+        MessageTransferState.Failed => $"Failed {Timestamp.ToLocalTime().ToString("HH:mm")}",
         _ => string.Empty
     };
 
@@ -122,4 +122,19 @@ public partial class MessageItem : ObservableObject
         }
         return $"{dblBytes:0.##} {suffixes[i]}";
     }
+
+    public IProgress<double> GetProgress(double minStep = 0.5)
+    {
+        double lastReported = -1;
+
+        return new Progress<double>(percent =>
+        {
+            if (percent - lastReported >= minStep || percent >= 100.0 || percent <= 0.0)
+            {
+                lastReported = percent;
+                Progress = percent;
+            }
+        });
+    }
+
 }

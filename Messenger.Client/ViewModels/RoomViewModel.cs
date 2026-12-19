@@ -25,6 +25,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 {
     private readonly MessengerApiService _apiService;
     private readonly Action<string, int> _notify;
+    private readonly Action<LocalRoomItem> _onRoomDisconnect;
     private readonly Action<LocalRoomItem> _onRoomClosed;
     private readonly CancellationTokenSource _roomCts = new();
     private readonly ConcurrentDictionary<string, IncomingFileState> _incomingFiles = new();
@@ -37,19 +38,24 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private string _messageText = string.Empty;
 
+    private readonly FilePickerService _filePickerService;
+
     private void Notify(string message, int durationMs = 10000)
         => _notify(message, durationMs);
-
 
     public RoomViewModel(
         LocalRoomItem room,
         MessengerApiService apiService,
+        FilePickerService filePickerService,
         Action<string, int> notify,
+        Action<LocalRoomItem> onRoomDisconnect,
         Action<LocalRoomItem> onRoomClosed)
     {
         RoomItem = room;
         _apiService = apiService;
+        _filePickerService = filePickerService;
         _notify = notify;
+        _onRoomDisconnect = onRoomDisconnect;
         _onRoomClosed = onRoomClosed;
 
         _ = InitializeRoomAsync(room, _roomCts.Token);
@@ -181,23 +187,13 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     }
 
     private async Task ResumeDecryptSingleFileAsync(Guid messageId, byte[]? iv, string safeName,
-        string encPath, string finalPath, MessageItem? uiItem, CancellationToken ct)
+        string encPath, string finalPath, MessageItem? uiItem, CancellationToken ct = default)
     {
         try
         {
-            double lastReported = -1;
-            var progress = uiItem is not null ? new Progress<double>(percent =>
-            {
-                if (percent - lastReported >= 0.5 || percent >= 100.0)
-                {
-                    lastReported = percent;
-                    uiItem.Progress = percent;
-                }
-            }) : null;
-
             await _apiService.DecryptFileAsync(
                 RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
-                iv, encPath, finalPath, progress, ct);
+                iv, encPath, finalPath, uiItem?.GetProgress(), ct);
 
             await using var db = await _apiService.DbFactory().CreateDbContextAsync(CancellationToken.None);
             await db.Messages
@@ -363,7 +359,10 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     {
         await FlushAllIncomeFiles(ct);
 
-        string text = Encoding.UTF8.GetString(msg.TextMsg.Text.Span);
+        var textBytes = _apiService.DecryptTextMessage(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
+            msg.Iv.ToByteArray(), msg.TextMsg.Text.ToByteArray());
+        string text = Encoding.UTF8.GetString(textBytes);
+
         Guid.TryParse(msg.Id, out var msgId);
 
         var entity = new LocalMessage
@@ -400,7 +399,10 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     private async Task HandleIncomingFileDescriptionAsync(Message msg, Func<ulong, Task> ack, CancellationToken ct)
     {
         string fileId = msg.FileDescription.Meta.FileId;
-        string fileName = Encoding.UTF8.GetString(msg.FileDescription.EncryptedFilename.Span);
+
+        var nameBytes = _apiService.DecryptFileName(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
+            msg.FileDescription.Iv.ToByteArray(), msg.FileDescription.EncryptedFilename.ToByteArray());
+        string fileName = Encoding.UTF8.GetString(nameBytes);
 
         var fileState = await GetOrAddFileState(msg.FileDescription.Meta, msg.SentAt, ct);
         if (fileState is null)
@@ -645,18 +647,8 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             string safeName = Path.GetFileName(fileState.FileName);
             var finalPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{fileState.FileId}_{safeName}");
 
-            double lastReported = -1;
-            var progress = fileState.UiItem is not null ? new Progress<double>(percent =>
-            {
-                if (percent - lastReported >= 0.5 || percent >= 100.0)
-                {
-                    lastReported = percent;
-                    fileState.UiItem.Progress = percent;
-                }
-            }) : null;
-
             await _apiService.DecryptFileAsync(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
-                localMsg.Iv, encPath, finalPath, progress, ct);
+                localMsg.Iv, encPath, finalPath, fileState.UiItem.GetProgress(), ct);
 
             localMsg.LocalFilePath = finalPath;
             localMsg.State = MessageTransferState.Completed;
@@ -759,6 +751,20 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
+    private async Task DisconnectRoomAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            Dispose();
+            _onRoomDisconnect(RoomItem);
+        }
+        catch (Exception ex)
+        {
+            Notify($"Failed to disconnect room: {ex.Message}");
+        }
+    }
+
+    [RelayCommand]
     private async Task CloseRoomAsync(CancellationToken ct = default)
     {
         try
@@ -800,14 +806,14 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await _apiService.SendTextMessageAsync(RoomItem.Id, item, sendingCts.Token);
+            await _apiService.SendTextMessageAsync(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode, item, sendingCts.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException
                                    || (ex is RpcException { StatusCode: StatusCode.Cancelled }))
         {
             try
             {
-                await _apiService.DeleteLocalMessageAsync(item.Id);
+                await _apiService.DeleteLocalTextMessageAsync(item.Id);
             }
             catch (Exception ex2)
             {
@@ -885,6 +891,47 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     private void CancelTransfer(MessageItem item)
     {
         item.CancelTransfer();
+    }
+
+    [RelayCommand]
+    private async Task AttachFileAsync()
+    {
+        try
+        {
+            var path = await _filePickerService.OpenFileAsync();
+            if (string.IsNullOrEmpty(path)) return;
+
+            await SendFileAsync(path);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Notify($"Failed to attach and send file: {ex.Message}");
+        }
+    }
+
+    [RelayCommand]
+    private async Task SaveFileAsync(MessageItem item)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(item.LocalFilePath)) return;
+
+            await using var destStream = await _filePickerService.SaveFileAsync(item.FileName);
+            if (destStream is null) return;
+
+            await using var sourceStream = File.OpenRead(item.LocalFilePath);
+            await sourceStream.CopyToAsync(destStream, _roomCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Notify($"Failed to save file: {ex.Message}");
+        }
     }
 
     private bool _disposed;

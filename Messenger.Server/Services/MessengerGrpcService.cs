@@ -655,7 +655,7 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
 
         if (room is null)
         {
-            return new SendStatus { Success = false, Message = "Room not found." };
+            return new SendStatus { Success = true, Message = "Room not found." };
         }
 
         if (room.Status == RoomStatus.Closed)

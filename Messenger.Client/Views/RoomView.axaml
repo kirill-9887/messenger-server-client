@@ -21,13 +21,22 @@
 
     <Grid RowDefinitions="Auto, *, Auto">
         
-        <Border Grid.Row="0" Background="#1E1E1E" BorderBrush="#333" BorderThickness="0 0 0 1" Padding="16 12">
+        <Border Grid.Row="0"
+                Background="#1E1E1E"
+                BorderBrush="#333"
+                BorderThickness="0 0 0 1"
+                Padding="12 12">
             <DockPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
-                    <Button Content="Close Room"
-                            Command="{Binding CloseRoomCommand}"
-                            Background="#8B2626" Foreground="White"/>
-                </StackPanel>
+                <Button DockPanel.Dock="Left"
+                        Content="←"
+                        Command="{Binding DisconnectRoomCommand}"
+                        Background="#333333" Foreground="White"
+                        Margin="0 0 12 0"/>
+            
+                <Button DockPanel.Dock="Right"
+                        Content="Close Room"
+                        Command="{Binding CloseRoomCommand}"
+                        Background="#8B2626" Foreground="White"/>
 
                 <StackPanel>
                     <TextBlock Text="{Binding RoomItem.Login}" FontSize="16" FontWeight="Bold"/>
@@ -49,27 +58,26 @@
                                 MaxWidth="460">
 
                             <StackPanel Spacing="6">
-                                <TextBlock Text="{Binding TextContent}"
-                                           TextWrapping="Wrap"
-                                           IsVisible="{Binding IsText}"/>
+                                <SelectableTextBlock Text="{Binding TextContent}"
+                                                     TextWrapping="Wrap"
+                                                     IsVisible="{Binding IsText}"/>
 
-                                <StackPanel Spacing="6" IsVisible="{Binding IsImage}">
-                                    <Border CornerRadius="8"
-                                            ClipToBounds="True"
-                                            IsVisible="{Binding IsImage}"
-                                            MaxWidth="300"
-                                            MaxHeight="300">
-                                        <Image Source="{Binding ImageBitmap}"
-                                               Stretch="Uniform"/>
-                                    </Border>
-                                </StackPanel>
+                                <Border CornerRadius="4"
+                                        ClipToBounds="True"
+                                        IsVisible="{Binding IsImage}"
+                                        MaxWidth="300"
+                                        MaxHeight="300">
+                                    <Image Source="{Binding ImageBitmap}"
+                                           Stretch="Uniform"/>
+                                </Border>
 
                                 <Border Background="#1C1C1C" CornerRadius="6" Padding="10" IsVisible="{Binding IsFile}">
                                     <DockPanel>
                                         <Button DockPanel.Dock="Right"
                                                 Content="Save As..."
                                                 IsVisible="{Binding CanOpen}"
-                                                Click="OnSaveFileClick"
+                                                Command="{Binding $parent[UserControl].DataContext.SaveFileCommand}"
+                                                CommandParameter="{Binding}"
                                                 Tag="{Binding}"/>
                                         <StackPanel VerticalAlignment="Center" Margin="0 0 12 0">
                                             <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
@@ -114,7 +122,7 @@
                         Content="📎"
                         Padding="10 6"
                         Margin="0 0 8 0"
-                        Click="OnAttachFileClick"/>
+                        Command="{Binding $parent[UserControl].DataContext.AttachFileCommand}"/>
                 <Button DockPanel.Dock="Right"
                         Content="Send"
                         Padding="14 6"

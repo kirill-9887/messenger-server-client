@@ -7,13 +7,15 @@ namespace Messenger.Client.ViewModels;
 public partial class MainWindowViewModel : ViewModelBase
 {
     private readonly MessengerApiService _apiService;
+    private readonly FilePickerService _filePicker;
 
     [ObservableProperty]
     private ViewModelBase? _currentView;
 
-    public MainWindowViewModel(MessengerApiService apiService)
+    public MainWindowViewModel(MessengerApiService apiService, FilePickerService filePicker)
     {
         _apiService = apiService;
+        _filePicker = filePicker;
         ShowAuth();
     }
 
@@ -26,7 +28,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private void ShowWorkspace(string username)
     {
         (CurrentView as IDisposable)?.Dispose();
-        CurrentView = new WorkspaceViewModel(_apiService, username, onLogout: HandleLogout);
+        CurrentView = new WorkspaceViewModel(_apiService, _filePicker, username, onLogout: HandleLogout);
     }
 
     private void HandleLogout()
