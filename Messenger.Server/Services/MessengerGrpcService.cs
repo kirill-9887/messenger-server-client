@@ -332,6 +332,7 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
                         RoomId = item.Room.Id.ToString(),
                         Login = item.RequesterLogin,
                         CipherAlgo = (CipherAlgorithmEnum)item.Room.CipherAlgorithm,
+                        KeySize = item.Room.KeySize,
                         CipherMode = (CipherModeEnum)item.Room.CryptMode,
                         PaddingMode = (PaddingModeEnum)item.Room.PaddingMode,
                         DhParams = new DhParams
