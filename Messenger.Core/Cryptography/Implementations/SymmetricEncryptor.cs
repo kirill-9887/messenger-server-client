@@ -7,14 +7,14 @@ namespace Messenger.Core.Cryptography.Implementations;
 
 public class SymmetricEncryptor
 {
-    public ICipher Cipher { get; init; }
-    public CryptMode Mode { get; init; }
-    public PaddMode Padding { get; init; }
+    private readonly ICipher _cipher;
+    private readonly CryptMode _mode;
+    private readonly PaddMode _padding;
     private readonly int _blockSize;
-    private int BufferSize { get; }
+    private readonly int _bufferSize;
     private readonly byte[]? _iv;
     public byte[]? IV => _iv;
-    private const int ParallelThresholdBytes = 64 * 1024;
+    private const int parallelThresholdBytes = 64 * 1024;
 
     public SymmetricEncryptor(
         ICipher cipher,
@@ -23,21 +23,21 @@ public class SymmetricEncryptor
         byte[]? iv,
         int bufferSize = 1024 * 1024)
     {
-        Cipher = cipher;
-        Mode = mode;
-        Padding = padding;
+        _cipher = cipher;
+        _mode = mode;
+        _padding = padding;
 
-        _blockSize = Cipher.BlockBytes;
-        BufferSize = Math.Max(_blockSize, (bufferSize / _blockSize) * _blockSize);
+        _blockSize = _cipher.BlockBytes;
+        _bufferSize = Math.Max(_blockSize, (bufferSize / _blockSize) * _blockSize);
 
-        if (Mode != CryptMode.ECB && iv is not null && iv.Length != _blockSize)
+        if (_mode != CryptMode.ECB && iv is not null && iv.Length != _blockSize)
         {
             throw new ArgumentException("IV size must be equal to block size", nameof(iv));
         }
 
         if (iv is null)
         {
-            if (Mode != CryptMode.ECB)
+            if (_mode != CryptMode.ECB)
             {
                 _iv = GenerateIV(_blockSize);
             }
@@ -158,7 +158,7 @@ public class SymmetricEncryptor
         }
     }
 
-    private void XorInplace(Span<byte> a, ReadOnlySpan<byte> b)
+    private static void XorInplace(Span<byte> a, ReadOnlySpan<byte> b)
     {
         if (a.Length != b.Length)
         {
@@ -170,7 +170,7 @@ public class SymmetricEncryptor
         }
     }
 
-    public static bool CanBeParalleled(CryptMode mode, bool decrypt) => (mode, decrypt) switch
+    private static bool CanBeParalleled(CryptMode mode, bool decrypt) => (mode, decrypt) switch
     {
         (CryptMode.ECB or CryptMode.CTR or CryptMode.RandomDelta, false) => true,
         (CryptMode.CBC or CryptMode.PCBC or CryptMode.CFB or CryptMode.OFB, false) => false,
@@ -181,114 +181,111 @@ public class SymmetricEncryptor
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown crypt method.")
     };
 
-    public void EncryptBuffer(ReadOnlySpan<byte> p, Span<byte> c, Span<byte> prev)
+    private void EncryptBuffer(ReadOnlySpan<byte> p, Span<byte> c, Span<byte> prev)
     {
         for (int offset = 0; offset < p.Length; offset += _blockSize)
         {
             ReadOnlySpan<byte> bp = p.Slice(offset, _blockSize);
             Span<byte> bc = c.Slice(offset, _blockSize);
-            switch (Mode)
+            switch (_mode)
             {
                 case CryptMode.ECB:
-                    Cipher.EncryptBlock(bp, bc);
+                    _cipher.EncryptBlock(bp, bc);
                     break;
                 case CryptMode.CBC:
                     XorInplace(prev, bp);
-                    Cipher.EncryptBlock(prev, bc);
+                    _cipher.EncryptBlock(prev, bc);
                     bc.CopyTo(prev);
                     break;
                 case CryptMode.PCBC:
                     XorInplace(prev, bp);
-                    Cipher.EncryptBlock(prev, bc);
+                    _cipher.EncryptBlock(prev, bc);
                     bp.CopyTo(prev);
                     XorInplace(prev, bc);
                     break;
                 case CryptMode.CFB:
-                    Cipher.EncryptBlock(prev, bc);
+                    _cipher.EncryptBlock(prev, bc);
                     XorInplace(bc, bp);
                     bc.CopyTo(prev);
                     break;
                 case CryptMode.OFB:
-                    Cipher.EncryptBlock(prev, bc);
+                    _cipher.EncryptBlock(prev, bc);
                     bc.CopyTo(prev);
                     XorInplace(bc, bp);
                     break;
                 case CryptMode.CTR:
-                    Cipher.EncryptBlock(prev, bc);
+                    _cipher.EncryptBlock(prev, bc);
                     XorInplace(bc, bp);
                     IncrementCounter(prev);
                     break;
                 case CryptMode.RandomDelta:
-                    Cipher.EncryptBlock(prev, bc);
+                    _cipher.EncryptBlock(prev, bc);
                     XorInplace(bc, bp);
                     AddDelta(prev);
                     break;
                 default:
-                    throw new ArgumentOutOfRangeException(nameof(Mode), Mode, "Unknown crypt method.");
+                    throw new ArgumentOutOfRangeException(nameof(_mode), _mode, "Unknown crypt method.");
             }
         }
     }
 
-    public void DecryptBuffer(ReadOnlySpan<byte> c, Span<byte> p, Span<byte> prev)
+    private void DecryptBuffer(ReadOnlySpan<byte> c, Span<byte> p, Span<byte> prev)
     {
         for (int offset = 0; offset < p.Length; offset += _blockSize)
         {
             ReadOnlySpan<byte> bc = c.Slice(offset, _blockSize);
             Span<byte> bp = p.Slice(offset, _blockSize);
-            switch (Mode)
+            switch (_mode)
             {
                 case CryptMode.ECB:
-                    Cipher.DecryptBlock(bc, bp);
+                    _cipher.DecryptBlock(bc, bp);
                     break;
                 case CryptMode.CBC:
-                    Cipher.DecryptBlock(bc, bp);
+                    _cipher.DecryptBlock(bc, bp);
                     XorInplace(bp, prev);
                     bc.CopyTo(prev);
                     break;
                 case CryptMode.PCBC:
-                    Cipher.DecryptBlock(bc, bp);
+                    _cipher.DecryptBlock(bc, bp);
                     XorInplace(bp, prev);
                     bc.CopyTo(prev);
                     XorInplace(prev, bp);
                     break;
                 case CryptMode.CFB:
-                    Cipher.EncryptBlock(prev, bp);
+                    _cipher.EncryptBlock(prev, bp);
                     XorInplace(bp, bc);
                     bc.CopyTo(prev);
                     break;
                 case CryptMode.OFB:
-                    Cipher.EncryptBlock(prev, bp);
+                    _cipher.EncryptBlock(prev, bp);
                     bp.CopyTo(prev);
                     XorInplace(bp, bc);
                     break;
                 case CryptMode.CTR:
-                    Cipher.EncryptBlock(prev, bp);
+                    _cipher.EncryptBlock(prev, bp);
                     XorInplace(bp, bc);
                     IncrementCounter(prev);
                     break;
                 case CryptMode.RandomDelta:
-                    Cipher.EncryptBlock(prev, bp);
+                    _cipher.EncryptBlock(prev, bp);
                     XorInplace(bp, bc);
                     AddDelta(prev);
                     break;
                 default:
-                    throw new ArgumentOutOfRangeException(nameof(Mode), Mode, "Unknown crypt method.");
+                    throw new ArgumentOutOfRangeException(nameof(_mode), _mode, "Unknown crypt method.");
             }
         }
     }
 
-    public int AddPadding(ref byte[] buf, int length)
+    private int AddPadding(ref byte[] buf, int length)
     {
-        if (buf.Length % _blockSize != 0)
-            throw new ArgumentException("Incorrect buffer size", nameof(buf));
-
         int padding_size = CalcPaddingSize(length);
         int total_size = length + padding_size;
 
         if (total_size > buf.Length)
             return total_size;
 
-        switch (Padding)
+        switch (_padding)
         {
             case PaddMode.Zeros:
                 buf.AsSpan(length..total_size).Clear();
@@ -305,14 +302,14 @@ public class SymmetricEncryptor
                 buf[total_size - 1] = (byte)padding_size;
                 break;
             default:
-                throw new NotSupportedException($"Unknown padding mode: {Padding}.");
+                throw new NotSupportedException($"Unknown padding mode: {_padding}.");
         }
         return total_size;
     }
 
-    public int RemovePadding(ReadOnlySpan<byte> buf, int length)
+    private int RemovePadding(ReadOnlySpan<byte> buf, int length)
     {
-        if (Padding is PaddMode.Zeros)
+        if (_padding is PaddMode.Zeros)
             return length;
 
         if (length <= 0)
@@ -320,7 +317,7 @@ public class SymmetricEncryptor
 
         int paddingSize = 0;
 
-        switch (Padding)
+        switch (_padding)
         {
             case PaddMode.AnsiX923:
             case PaddMode.Pkcs7:
@@ -330,9 +327,9 @@ public class SymmetricEncryptor
                 {
                     throw new Exception("Wrong padding size.");
                 }
-                if (Padding is PaddMode.AnsiX923 or PaddMode.Pkcs7)
+                if (_padding is PaddMode.AnsiX923 or PaddMode.Pkcs7)
                 {
-                    int mustByte = Padding is PaddMode.AnsiX923 ? 0 : paddingSize;
+                    int mustByte = _padding is PaddMode.AnsiX923 ? 0 : paddingSize;
                     for (int j = length - paddingSize; j < length - 1; j++)
                     {
                         if (buf[j] != mustByte)
@@ -345,11 +342,75 @@ public class SymmetricEncryptor
         }
     }
 
-    public int CalcPaddingSize(int len)
+    private int CalcPaddingSize(int len)
     {
-        if (Padding == PaddMode.Zeros && len % _blockSize == 0)
+        if (_padding == PaddMode.Zeros && len % _blockSize == 0)
             return 0;
         return _blockSize - len % _blockSize;
+    }
+
+    public byte[] EncryptBytes(byte[] data, CancellationToken ct = default)
+    {
+        var inputBuf = new byte[data.Length + _blockSize];
+        data.CopyTo(inputBuf, 0);
+
+        int bytesToEncrypt = AddPadding(ref inputBuf, data.Length);
+
+        var outputBuf = new byte[bytesToEncrypt];
+
+        if (bytesToEncrypt > 0)
+        {
+            if (CanBeParalleled(_mode, decrypt: false) && bytesToEncrypt >= parallelThresholdBytes)
+            {
+                EncryptBufferParallel(inputBuf, outputBuf, bytesToEncrypt, 0, ct);
+            }
+            else
+            {
+                var prev = new byte[_blockSize];
+                _iv?.CopyTo(prev, 0);
+
+                EncryptBuffer(inputBuf.AsSpan(0, bytesToEncrypt),
+                    outputBuf.AsSpan(0, bytesToEncrypt), prev);
+            }
+        }
+
+        return outputBuf;
+    }
+
+    public byte[] DecryptBytes(byte[] encryptedData, CancellationToken ct = default)
+    {
+        int totalBytes = encryptedData.Length;
+
+        if (totalBytes % _blockSize != 0)
+        {
+            throw new CryptographicException("Encrypted data length is not a multiple of block size.");
+        }
+
+        if (totalBytes == 0)
+        {
+            if (_padding != PaddMode.Zeros)
+                throw new CryptographicException("Encrypted data cannot be empty for this padding mode.");
+
+            return [];
+        }
+
+        var writeBuf = new byte[totalBytes];
+        var prev = new byte[_blockSize];
+        _iv?.CopyTo(prev, 0);
+
+        if (CanBeParalleled(_mode, decrypt: true) && totalBytes >= parallelThresholdBytes)
+        {
+            DecryptBufferParallel(encryptedData, writeBuf, totalBytes, prev, 0, ct);
+        }
+        else
+        {
+            DecryptBuffer(encryptedData.AsSpan(0, totalBytes),
+                writeBuf.AsSpan(0, totalBytes), prev);
+        }
+
+        int bytesToWrite = RemovePadding(writeBuf.AsSpan(0, totalBytes), totalBytes);
+
+        return bytesToWrite == totalBytes ? writeBuf : writeBuf.AsSpan(0, bytesToWrite).ToArray();
     }
 
     public async Task EncryptFileAsync(string pathIn, string pathOut,
@@ -366,10 +427,10 @@ public class SymmetricEncryptor
         long totalBytes = fileIn.Length;
         long totalBytesProcessed = 0;
 
-        byte[] readBuf = new byte[BufferSize + _blockSize];
-        byte[] writeBuf = new byte[BufferSize + _blockSize];
+        var readBuf = new byte[_bufferSize + _blockSize];
+        var writeBuf = new byte[_bufferSize + _blockSize];
 
-        byte[] prev = new byte[_blockSize];
+        var prev = new byte[_blockSize];
         _iv?.CopyTo(prev, 0);
 
         ulong globalBlockIndex = 0;
@@ -380,7 +441,7 @@ public class SymmetricEncryptor
             ct.ThrowIfCancellationRequested();
 
             int bytesRead = await fileIn.ReadAtLeastAsync(
-                readBuf.AsMemory(0, BufferSize), BufferSize,
+                readBuf.AsMemory(0, _bufferSize), _bufferSize,
                 throwOnEndOfStream: false, cancellationToken: ct);
 
             int bytesToEncrypt = bytesRead;
@@ -393,7 +454,7 @@ public class SymmetricEncryptor
 
             if (bytesToEncrypt > 0)
             {
-                if (CanBeParalleled(Mode, decrypt: false) && bytesToEncrypt >= ParallelThresholdBytes)
+                if (CanBeParalleled(_mode, decrypt: false) && bytesToEncrypt >= parallelThresholdBytes)
                 {
                     EncryptBufferParallel(readBuf, writeBuf, bytesToEncrypt, globalBlockIndex, ct);
                 }
@@ -436,11 +497,11 @@ public class SymmetricEncryptor
             Span<byte> localCtr = stackalloc byte[_blockSize];
             ulong curBlockGlobIdx = startBlockGlobIdx + (ulong)firstBlockIdx;
 
-            if (Mode == CryptMode.CTR)
+            if (_mode == CryptMode.CTR)
             {
                 GetCtrCounterForBlock(curBlockGlobIdx, localCtr);
             }
-            else if (Mode == CryptMode.RandomDelta)
+            else if (_mode == CryptMode.RandomDelta)
             {
                 GetRdCounterForBlock(curBlockGlobIdx, localCtr);
             }
@@ -472,17 +533,17 @@ public class SymmetricEncryptor
 
         long totalBytesProcessed = 0;
 
-        byte[] readBuf = new byte[BufferSize];
-        byte[] writeBuf = new byte[BufferSize];
+        var readBuf = new byte[_bufferSize];
+        var writeBuf = new byte[_bufferSize];
 
-        byte[] prev = new byte[_blockSize];
+        var prev = new byte[_blockSize];
         _iv?.CopyTo(prev, 0);
 
         ulong bufFirstBlockIdx = 0;
 
         if (totalBytes == 0)
         {
-            if (Padding != PaddMode.Zeros)
+            if (_padding != PaddMode.Zeros)
                 throw new CryptographicException("Encrypted file cannot be empty for this padding mode.");
 
             progress?.Report(100.0);
@@ -494,13 +555,13 @@ public class SymmetricEncryptor
             ct.ThrowIfCancellationRequested();
 
             int bytesRead = await fileIn.ReadAtLeastAsync(
-                readBuf.AsMemory(0, BufferSize), BufferSize,
+                readBuf.AsMemory(0, _bufferSize), _bufferSize,
                 throwOnEndOfStream: false, cancellationToken: ct);
 
             if (bytesRead == 0)
                 break;
 
-            if (CanBeParalleled(Mode, decrypt: true) && bytesRead >= ParallelThresholdBytes)
+            if (CanBeParalleled(_mode, decrypt: true) && bytesRead >= parallelThresholdBytes)
             {
                 DecryptBufferParallel(readBuf, writeBuf, bytesRead, prev, bufFirstBlockIdx, ct);
             }
@@ -545,7 +606,7 @@ public class SymmetricEncryptor
             Span<byte> localPrev = stackalloc byte[_blockSize];
             ulong curBlockGlobIdx = startBlockGlobIdx + (ulong)firstBlockIdx;
 
-            switch (Mode)
+            switch (_mode)
             {
                 case CryptMode.ECB:
                     break;
@@ -578,7 +639,7 @@ public class SymmetricEncryptor
                 dest.AsSpan(byteOffset, byteLength), localPrev);
         });
 
-        if (Mode is CryptMode.CBC or CryptMode.CFB)
+        if (_mode is CryptMode.CBC or CryptMode.CFB)
         {
             src.AsSpan(length - _blockSize, _blockSize).CopyTo(prev);
         }
