@@ -6,6 +6,7 @@ using Grpc.Core;
 using Messenger.Client.Entities;
 using Messenger.Client.Models;
 using Messenger.Client.Services;
+using Messenger.Core.Cryptography.Interfaces;
 using Messenger.ServiceContracts;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Win32.SafeHandles;
@@ -24,6 +25,7 @@ namespace Messenger.Client.ViewModels;
 public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 {
     private readonly MessengerApiService _apiService;
+    private ICipher? _cipher;
     private readonly Action<string, int> _notify;
     private readonly Action<LocalRoomItem> _onRoomDisconnect;
     private readonly Action<LocalRoomItem> _onRoomClosed;
@@ -65,7 +67,12 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     {
         await LoadHistoryAsync(ct);
 
-        await _apiService.LoadCipher(room.Id, ct);
+        _cipher = await _apiService.LoadCipher(room.Id, ct);
+        if (_cipher is null)
+        {
+            Notify("Failed to load room cipher.");
+            return;
+        }
         await DecryptInterruptedAsync(ct);
         await RestoreIncompleteDownloadsAsync(ct);
 
@@ -190,7 +197,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         try
         {
             await _apiService.DecryptFileAsync(
-                RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
+                RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode,
                 iv, encPath, finalPath, uiItem?.GetProgress(), originalSize, ct);
 
             await using var db = await _apiService.DbFactory().CreateDbContextAsync(CancellationToken.None);
@@ -361,7 +368,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     {
         await FlushAllIncomeFiles(ct);
 
-        var textBytes = _apiService.DecryptTextMessage(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
+        var textBytes = _apiService.DecryptTextMessage(RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode,
             msg.Iv.ToByteArray(), msg.TextMsg.Text.ToByteArray(), msg.TextMsg.OriginalSize);
         string text = Encoding.UTF8.GetString(textBytes);
 
@@ -402,7 +409,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     {
         string fileId = msg.FileDescription.Meta.FileId;
 
-        var nameBytes = _apiService.DecryptFileName(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
+        var nameBytes = _apiService.DecryptFileName(RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode,
             msg.FileDescription.Iv.ToByteArray(), msg.FileDescription.EncryptedFilename.ToByteArray(),
             msg.FileDescription.OriginalFilenameSize);
 
@@ -687,7 +694,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             string safeName = Path.GetFileName(fileState.FileName);
             var finalPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{fileState.FileId}_{safeName}");
 
-            await _apiService.DecryptFileAsync(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
+            await _apiService.DecryptFileAsync(RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode,
                 localMsg.Iv, encPath, finalPath, fileState.UiItem.GetProgress(), localMsg.OrigFileSize, ct);
 
             localMsg.LocalFilePath = finalPath;
@@ -846,7 +853,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await _apiService.SendTextMessageAsync(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode, item, sendingCts.Token);
+            await _apiService.SendTextMessageAsync(RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode, item, sendingCts.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException
                                    || (ex is RpcException { StatusCode: StatusCode.Cancelled }))
@@ -905,7 +912,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await _apiService.SendFileMessageAsync(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
+            await _apiService.SendFileMessageAsync(RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode,
                 sourceFilePath, item, sendingCts.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException
@@ -989,6 +996,9 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             item.Value.Dispose();
         }
         _incomingFiles.Clear();
+
+        (_cipher as IDisposable)?.Dispose();
+        _cipher = null;
     }
 
     private sealed class IncomingFileState : IDisposable
