@@ -449,7 +449,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     {
         foreach (var item in _incomingFiles)
         {
-            item.Value.FlushToDisk();
+            await item.Value.FlushToDiskAsync(ct);
             await SaveCheckpointAsync(item.Value, ct);
         }
 
@@ -944,7 +944,6 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         _disposed = true;
 
         _roomCts.Cancel();
-        //_roomCts.Dispose();
 
         foreach (var item in _incomingFiles)
         {
@@ -955,6 +954,8 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
     private sealed class IncomingFileState : IDisposable
     {
+        private readonly SemaphoreSlim _ioLock = new(1, 1);
+        private SafeFileHandle _handle { get; }
         public Guid FileId { get; private set; }
         public FileMeta Meta { get; set; }
         private int _receivedFrags;
@@ -972,7 +973,6 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         }
         public string? FileName { get; set; }
         public int IsFinalizing;
-        public SafeFileHandle Handle { get; }
         public DateTime LastActivityUtc { get; set; } = DateTime.UtcNow;
         public Func<ulong, Task>? AckCallback { get; set; }
         public ulong LastDeliveryTag { get; set; }
@@ -995,7 +995,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             TempPath = Path.Combine(dirPath, $"{meta.FileId}.enc.tmp");
             Directory.CreateDirectory(Path.GetDirectoryName(TempPath)!);
 
-            Handle = File.OpenHandle(
+            _handle = File.OpenHandle(
                 TempPath,
                 FileMode.OpenOrCreate,
                 FileAccess.Write,
@@ -1003,17 +1003,53 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                 FileOptions.Asynchronous | FileOptions.RandomAccess);
         }
 
-        public ValueTask WriteFragmentAsync(long offset, ReadOnlyMemory<byte> data, CancellationToken ct)
-            => RandomAccess.WriteAsync(Handle, data, offset, ct);
-
-        public void FlushToDisk()
+        public async Task WriteFragmentAsync(long offset, ReadOnlyMemory<byte> data, CancellationToken ct)
         {
-            RandomAccess.FlushToDisk(Handle);
-            _sinceCheckpoint = 0;
+            await _ioLock.WaitAsync(ct);
+            try
+            {
+                if (_disposed) return;
+                await RandomAccess.WriteAsync(_handle, data, offset, ct);
+            }
+            finally
+            {
+                _ioLock.Release();
+            }
         }
 
+        public async Task FlushToDiskAsync(CancellationToken ct = default)
+        {
+            await _ioLock.WaitAsync(ct);
+            try
+            {
+                if (_disposed) return;
+                RandomAccess.FlushToDisk(_handle);
+                _sinceCheckpoint = 0;
+            }
+            finally
+            {
+                _ioLock.Release();
+            }
+        }
+
+        private bool _disposed;
+
         public void Dispose()
-            => Handle.Dispose();
+        {
+            _ioLock.Wait(CancellationToken.None);
+            try
+            {
+                if (!_disposed)
+                {
+                    _disposed = true;
+                    _handle.Dispose();
+                }
+            }
+            finally
+            {
+                _ioLock.Release();
+            }
+        }
 
         public bool HasPendingCheckpoint => _sinceCheckpoint > 0;
 

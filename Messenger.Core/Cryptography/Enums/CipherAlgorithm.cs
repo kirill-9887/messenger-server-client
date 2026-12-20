@@ -58,14 +58,6 @@
             _ => throw new ArgumentOutOfRangeException(nameof(algorithm), algorithm, "Unknown cipher algorithm")
         };
 
-        public static IReadOnlyList<int> GetAvailableKeySizesBytes(this CipherAlgorithm algorithm) => algorithm switch
-        {
-            >= CipherAlgorithm.RC5_16_12 and <= CipherAlgorithm.RC5_16_32 => new[] { 8, 16, 32 },
-            >= CipherAlgorithm.RC5_32_12 and <= CipherAlgorithm.RC5_64_32 => new[] { 8, 16, 24, 32 },
-            CipherAlgorithm.Serpent => new[] { 16, 24, 32 },
-            _ => throw new ArgumentOutOfRangeException(nameof(algorithm), algorithm, "Unknown cipher algorithm")
-        };
-
         public static IReadOnlyList<int> GetAvailableKeySizesBits(this CipherAlgorithm algorithm) => algorithm switch
         {
             >= CipherAlgorithm.RC5_16_12 and <= CipherAlgorithm.RC5_16_32 => new[] { 64, 128, 256 },
