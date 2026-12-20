@@ -28,9 +28,6 @@ namespace Messenger.Server.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("AddresseeId")
-                        .HasColumnType("uuid");
-
                     b.Property<Guid>("RequesterId")
                         .HasColumnType("uuid");
 
@@ -40,11 +37,17 @@ namespace Messenger.Server.Migrations
                     b.Property<DateTime>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid>("UserAId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserBId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("AddresseeId");
+                    b.HasIndex("UserBId");
 
-                    b.HasIndex("RequesterId", "AddresseeId")
+                    b.HasIndex("UserAId", "UserBId")
                         .IsUnique();
 
                     b.ToTable("Contacts");
@@ -178,21 +181,21 @@ namespace Messenger.Server.Migrations
 
             modelBuilder.Entity("Messenger.Server.Entities.Contact", b =>
                 {
-                    b.HasOne("Messenger.Server.Entities.User", "Addressee")
-                        .WithMany("InContactRequests")
-                        .HasForeignKey("AddresseeId")
+                    b.HasOne("Messenger.Server.Entities.User", "UserA")
+                        .WithMany()
+                        .HasForeignKey("UserAId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("Messenger.Server.Entities.User", "Requester")
-                        .WithMany("OutContactRequests")
-                        .HasForeignKey("RequesterId")
+                    b.HasOne("Messenger.Server.Entities.User", "UserB")
+                        .WithMany()
+                        .HasForeignKey("UserBId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.Navigation("Addressee");
+                    b.Navigation("UserA");
 
-                    b.Navigation("Requester");
+                    b.Navigation("UserB");
                 });
 
             modelBuilder.Entity("Messenger.Server.Entities.Session", b =>
@@ -208,10 +211,6 @@ namespace Messenger.Server.Migrations
 
             modelBuilder.Entity("Messenger.Server.Entities.User", b =>
                 {
-                    b.Navigation("InContactRequests");
-
-                    b.Navigation("OutContactRequests");
-
                     b.Navigation("Sessions");
                 });
 #pragma warning restore 612, 618

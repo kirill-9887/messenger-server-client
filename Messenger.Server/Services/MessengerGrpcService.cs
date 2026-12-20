@@ -18,49 +18,63 @@ public partial class MessengerGrpcService(
     RabbitMqBrokerService broker)
     : MessengerService.MessengerServiceBase
 {
-    [GeneratedRegex(@"^[a-z0-9_]\z")]
+    private const int MaxLoginLength = 32;
+    private const int MaxPasswordLength = 128;
+
+    [GeneratedRegex(@"^[a-z0-9_]{1,32}\z")]
     private static partial Regex LoginRegex();
+
+    private static string NormalizeLogin(string? login) => (login ?? string.Empty).Trim().ToLowerInvariant();
 
     public override async Task<SendStatus> Register(AuthRequest request, ServerCallContext context)
     {
-        if (string.IsNullOrWhiteSpace(request.Login))
-            return new SendStatus { Success = false, Message = "Login is empty." };
+        var login = NormalizeLogin(request.Login);
 
-        if (request.Login.Length > 32)
-            return new SendStatus { Success = false, Message = "Login is too long (> 32 symbols)." };
-
-        if (!LoginRegex().IsMatch(request.Login))
+        if (!LoginRegex().IsMatch(login))
             return new SendStatus
             {
                 Success = false,
-                Message = "Login must contain only lowercase letters, digits, or underscores."
+                Message = "Login must be 1–32 characters and contain only lowercase letters, digits, or underscores."
             };
 
-        if (string.IsNullOrWhiteSpace(request.Password))
-            return new SendStatus { Success = false, Message = "Password is empty." };
-
-        var userExists = await db.Users
-            .AnyAsync(u => u.Login == request.Login, context.CancellationToken);
-
-        if (userExists)
-            return new SendStatus { Success = false, Message = "Login already exists." };
+        if (string.IsNullOrWhiteSpace(request.Password) ||
+            request.Password.Length > MaxPasswordLength)
+        {
+            return new SendStatus { Success = false, Message = "Invalid password length." };
+        }
 
         var user = new User
         {
-            Login = request.Login,
+            Login = login,
             PasswordHash = Argon2.Hash(request.Password),
         };
 
         db.Users.Add(user);
-        await db.SaveChangesAsync(context.CancellationToken);
+        try
+        {
+            await db.SaveChangesAsync(context.CancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            return new SendStatus { Success = false, Message = "Login already exists." };
+        }
 
         return new SendStatus { Success = true };
     }
 
     public override async Task<AuthResponse> Login(AuthRequest request, ServerCallContext context)
     {
+        var login = NormalizeLogin(request.Login);
+
+        if (!LoginRegex().IsMatch(login) ||
+            string.IsNullOrEmpty(request.Password) ||
+            request.Password.Length > MaxPasswordLength)
+        {
+            return new AuthResponse { Success = false, Message = "Invalid login or password." };
+        }
+
         var user = await db.Users
-            .Where(u => u.Login == request.Login)
+            .Where(u => u.Login == login)
             .Select(u => new { u.Id, u.PasswordHash })
             .FirstOrDefaultAsync();
 
@@ -108,48 +122,49 @@ public partial class MessengerGrpcService(
 
     public override async Task<SendStatus> SendContactRequest(OutcomeContactRequest request, ServerCallContext context)
     {
-        var userId = await GetUserIdOrNullAsync(request.Auth) ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token"));
-        var adresseeLogin = request.Login;
+        var userId = await GetUserIdOrNullAsync(request.Auth)
+            ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token"));
+
+        var adresseeLogin = NormalizeLogin(request.Login);
         var addresseeId = await db.Users
             .Where(u => u.Login == adresseeLogin)
             .Select(u => u.Id)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(context.CancellationToken);
 
         if (addresseeId == Guid.Empty)
-        {
             return new SendStatus { Success = false, Message = "Login is not exists." };
-        }
+
         if (addresseeId == userId)
-        {
             return new SendStatus { Success = false, Message = "Cannot add yourself to contacts." };
-        }
 
-        var contact = await db.Contacts
-            .Where(c => (c.RequesterId == userId && c.AddresseeId == addresseeId) ||
-                         (c.RequesterId == addresseeId && c.AddresseeId == userId))
-            .FirstOrDefaultAsync();
-
-        if (contact is not null)
-        {
-            return new SendStatus { Success = false, Message = "Login is already in contacts." };
-        }
+        var (userA, userB) = Entities.Contact.NormalizePair(userId, addresseeId);
 
         var newContact = new Entities.Contact
         {
+            UserAId = userA,
+            UserBId = userB,
             RequesterId = userId,
-            AddresseeId = addresseeId,
+            Status = ContactStatus.Pending
         };
 
         db.Contacts.Add(newContact);
-        await db.SaveChangesAsync();
+        try
+        {
+            await db.SaveChangesAsync(context.CancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            return new SendStatus { Success = false, Message = "Contact or pending request already exists." };
+        }
 
-        var currentUser = await db.Users
+        var currentLogin = await db.Users
             .Where(u => u.Id == userId)
-            .Select(u => new { u.Id, u.Login })
+            .Select(u => u.Login)
             .FirstAsync(context.CancellationToken);
+
         contactEvents.Notify(addresseeId, new ContactEvent
         {
-            Request = new IncomeContactRequest { Login = currentUser.Login }
+            Request = new IncomeContactRequest { Login = currentLogin }
         });
 
         return new SendStatus { Success = true };
@@ -157,78 +172,44 @@ public partial class MessengerGrpcService(
 
     public override async Task<SendStatus> SendContactAccept(OutcomeContactAccept request, ServerCallContext context)
     {
-        var userId = await GetUserIdOrNullAsync(request.Auth) ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
-        var requesterLogin = request.Login;
-        var accepted = request.Accept;
+        var userId = await GetUserIdOrNullAsync(request.Auth)
+            ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
 
+        var requesterLogin = NormalizeLogin(request.Login);
         var requesterId = await db.Users
             .Where(u => u.Login == requesterLogin)
             .Select(u => u.Id)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(context.CancellationToken);
 
         if (requesterId == Guid.Empty)
-        {
             return new SendStatus { Success = false, Message = "Login does not exists." };
-        }
 
-        var contact = await db.Contacts
-            .Where(c => (c.RequesterId == requesterId && c.AddresseeId == userId))
-            .FirstOrDefaultAsync();
+        var (userA, userB) = Entities.Contact.NormalizePair(userId, requesterId);
+        var targetStatus = request.Accept ? ContactStatus.Accepted : ContactStatus.Rejected;
 
-        if (contact is null)
-        {
-            return new SendStatus { Success = false, Message = "Request does not exists." };
-        }
+        int updated = await db.Contacts
+            .Where(c => c.UserAId == userA
+                     && c.UserBId == userB
+                     && c.RequesterId == requesterId
+                     && c.Status == ContactStatus.Pending)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(c => c.Status, targetStatus)
+                .SetProperty(c => c.UpdatedAtUtc, DateTime.UtcNow),
+                context.CancellationToken);
+
+        if (updated == 0)
+            return new SendStatus { Success = false, Message = "Pending request not found or already processed." };
 
         var currentUserLogin = await db.Users
             .Where(u => u.Id == userId)
             .Select(u => u.Login)
             .FirstAsync(context.CancellationToken);
 
-        if (accepted)
+        contactEvents.Notify(requesterId, new ContactEvent
         {
-            if (contact.Status == ContactStatus.Accepted)
-            {
-                return new SendStatus { Success = true, Message = "Contact is already accepted." };
-            }
-            if (contact.Status == ContactStatus.Rejected)
-            {
-                return new SendStatus { Success = false, Message = "Contact is already rejected." };
-            }
-            if (contact.Status == ContactStatus.Pending)
-            {
-                contact.Status = ContactStatus.Accepted;
-                contact.UpdatedAtUtc = DateTime.UtcNow;
-                await db.SaveChangesAsync(context.CancellationToken);
+            Accept = new IncomeContactAccept { Login = currentUserLogin, Accept = request.Accept }
+        });
 
-                contactEvents.Notify(requesterId, new ContactEvent
-                {
-                    Accept = new IncomeContactAccept { Login = currentUserLogin, Accept = true }
-                });
-            }
-        }
-        else
-        {
-            if (contact.Status == ContactStatus.Accepted)
-            {
-                return new SendStatus { Success = false, Message = "Contact is already accepted." };
-            }
-            if (contact.Status == ContactStatus.Rejected)
-            {
-                return new SendStatus { Success = true, Message = "Contact is already rejected." };
-            }
-            if (contact.Status == ContactStatus.Pending)
-            {
-                contact.Status = ContactStatus.Rejected;
-                contact.UpdatedAtUtc = DateTime.UtcNow;
-                await db.SaveChangesAsync(context.CancellationToken);
-
-                contactEvents.Notify(requesterId, new ContactEvent
-                {
-                    Accept = new IncomeContactAccept { Login = currentUserLogin, Accept = false }
-                });
-            }
-        }
         return new SendStatus { Success = true };
     }
 
@@ -238,12 +219,13 @@ public partial class MessengerGrpcService(
             ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
 
         var userContacts = await db.Contacts
-            .Where(c => c.RequesterId == userId || c.AddresseeId == userId)
+            .AsNoTracking()
+            .Where(c => c.UserAId == userId || c.UserBId == userId)
             .Select(c => new
             {
                 c.Status,
                 IsOutgoing = c.RequesterId == userId,
-                OtherUserLogin = c.RequesterId == userId ? c.Addressee.Login : c.Requester.Login
+                OtherLogin = c.UserAId == userId ? c.UserB.Login : c.UserA.Login
             })
             .ToListAsync(context.CancellationToken);
 
@@ -251,15 +233,16 @@ public partial class MessengerGrpcService(
 
         foreach (var item in userContacts)
         {
-            var stat = item.Status == ContactStatus.Accepted
-                ? ContactStat.UsActive
-                : item.Status == ContactStatus.Rejected
-                    ? (item.IsOutgoing ? ContactStat.UsOutRejected : ContactStat.UsInRejected)
-                    : (item.IsOutgoing ? ContactStat.UsOutgoing : ContactStat.UsIncoming);
+            var stat = item.Status switch
+            {
+                ContactStatus.Accepted => ContactStat.UsActive,
+                ContactStatus.Rejected => item.IsOutgoing ? ContactStat.UsOutRejected : ContactStat.UsInRejected,
+                _ => item.IsOutgoing ? ContactStat.UsOutgoing : ContactStat.UsIncoming
+            };
 
             response.Contacts_.Add(new ServiceContracts.Contact
             {
-                Login = item.OtherUserLogin,
+                Login = item.OtherLogin,
                 Status = stat
             });
         }
@@ -272,42 +255,33 @@ public partial class MessengerGrpcService(
         var userId = await GetUserIdOrNullAsync(request.Auth)
             ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
 
-        var targetUserId = await db.Users
-            .Where(u => u.Login == request.Login)
+        var targetLogin = NormalizeLogin(request.Login);
+        var targetId = await db.Users
+            .Where(u => u.Login == targetLogin)
             .Select(u => u.Id)
             .FirstOrDefaultAsync(context.CancellationToken);
 
-        if (targetUserId == Guid.Empty)
-        {
+        if (targetId == Guid.Empty)
             return new SendStatus { Success = false, Message = "Login does not exist." };
-        }
 
-        var contact = await db.Contacts
-            .Where(c => (((c.RequesterId == userId && c.AddresseeId == targetUserId) ||
-                        (c.RequesterId == targetUserId && c.AddresseeId == userId)) &&
-                        c.Status == ContactStatus.Accepted)
-                        ||
-                        (c.RequesterId == userId && c.AddresseeId == targetUserId) &&
-                        (c.Status == ContactStatus.Pending)
-                        ||
-                        (c.RequesterId == targetUserId && c.AddresseeId == userId) &&
-                        (c.Status == ContactStatus.Rejected))
-            .FirstOrDefaultAsync(context.CancellationToken);
+        var (userA, userB) = Entities.Contact.NormalizePair(userId, targetId);
 
-        if (contact is null)
-        {
+        int deleted = await db.Contacts
+            .Where(c => c.UserAId == userA && c.UserBId == userB &&
+                        (c.Status == ContactStatus.Accepted ||
+                        (c.Status == ContactStatus.Pending && c.RequesterId == userId) ||
+                        (c.Status == ContactStatus.Rejected && c.RequesterId != userId)))
+            .ExecuteDeleteAsync(context.CancellationToken);
+
+        if (deleted == 0)
             return new SendStatus { Success = false, Message = "Contact not found." };
-        }
-
-        db.Contacts.Remove(contact);
-        await db.SaveChangesAsync(context.CancellationToken);
 
         var currentUserLogin = await db.Users
             .Where(u => u.Id == userId)
             .Select(u => u.Login)
             .FirstAsync(context.CancellationToken);
 
-        contactEvents.Notify(targetUserId, new ContactEvent
+        contactEvents.Notify(targetId, new ContactEvent
         {
             Deleted = new ContactWasDeleted { Login = currentUserLogin }
         });
@@ -386,23 +360,23 @@ public partial class MessengerGrpcService(
         }
     }
 
-    public override async Task<NewRoomOutgoingResponse> SendNewRoomRequest(NewRoomOutgoingRequest request, ServerCallContext context)
+    public override async Task<NewRoomOutgoingResponse> SendNewRoomRequest(
+        NewRoomOutgoingRequest request, ServerCallContext context)
     {
         var userId = await GetUserIdOrNullAsync(request.Auth)
             ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
 
         if (!((CipherAlgorithm)request.CipherAlgo).IsValidKeySize(request.KeySize))
-        {
             return new NewRoomOutgoingResponse();
-        }
 
         var userLogin = await db.Users
             .Where(u => u.Id == userId)
             .Select(u => u.Login)
             .FirstOrDefaultAsync(context.CancellationToken);
 
+        var targetLogin = NormalizeLogin(request.Login);
         var targetUserId = await db.Users
-            .Where(u => u.Login == request.Login)
+            .Where(u => u.Login == targetLogin)
             .Select(u => u.Id)
             .FirstOrDefaultAsync(context.CancellationToken);
 
@@ -546,11 +520,11 @@ public partial class MessengerGrpcService(
     private async Task<List<Guid>> GetActiveContacts(Guid userId, ServerCallContext context)
     {
         return await db.Contacts
-           .Where(c => (c.RequesterId == userId ||
-                       c.AddresseeId == userId) &&
-                       c.Status == ContactStatus.Accepted)
-           .Select(c => c.RequesterId == userId ? c.AddresseeId : c.RequesterId)
-           .ToListAsync(context.CancellationToken);
+            .AsNoTracking()
+            .Where(c => (c.UserAId == userId || c.UserBId == userId)
+                     && c.Status == ContactStatus.Accepted)
+            .Select(c => c.UserAId == userId ? c.UserBId : c.UserAId)
+            .ToListAsync(context.CancellationToken);
     }
 
     public override async Task<SendStatus> SendMessage(MessageRequest request, ServerCallContext context)

@@ -10,17 +10,16 @@ namespace Messenger.Server.Data.Configs
         {
             builder.HasKey(c => c.Id);
 
-            builder.HasIndex(c => new { c.RequesterId, c.AddresseeId })
-                .IsUnique();
+            builder.HasIndex(c => new { c.UserAId, c.UserBId }).IsUnique();
 
-            builder.HasOne(c => c.Requester)
-                .WithMany(u => u.OutContactRequests)
-                .HasForeignKey(c => c.RequesterId)
+            builder.HasOne(c => c.UserA)
+                .WithMany()
+                .HasForeignKey(c => c.UserAId)
                 .OnDelete(DeleteBehavior.Restrict);
 
-            builder.HasOne(c => c.Addressee)
-                .WithMany(u => u.InContactRequests)
-                .HasForeignKey(c => c.AddresseeId)
+            builder.HasOne(c => c.UserB)
+                .WithMany()
+                .HasForeignKey(c => c.UserBId)
                 .OnDelete(DeleteBehavior.Restrict);
         }
     }
