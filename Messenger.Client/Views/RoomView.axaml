@@ -28,13 +28,13 @@
                 Padding="12 12">
             <DockPanel>
                 <Button DockPanel.Dock="Left"
-                        Content="←"
+                        Content="← Disconnect"
                         Command="{Binding DisconnectRoomCommand}"
                         Background="#333333" Foreground="White"
                         Margin="0 0 12 0"/>
             
                 <Button DockPanel.Dock="Right"
-                        Content="Close Room"
+                        Content="Delete room"
                         Command="{Binding CloseRoomCommand}"
                         Background="#8B2626" Foreground="White"/>
 

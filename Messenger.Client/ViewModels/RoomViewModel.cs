@@ -851,13 +851,13 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         catch (Exception ex) when (ex is OperationCanceledException
                                    || (ex is RpcException { StatusCode: StatusCode.Cancelled }))
         {
+            Notify("Message sending was cancelled.");
             try
             {
                 await _apiService.DeleteLocalTextMessageAsync(item.Id);
             }
-            catch (Exception ex2)
+            catch
             {
-                Notify($"Failed to remove message from local db: {ex2.Message}");
             }
         }
         catch (RpcException ex)
@@ -911,7 +911,8 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         catch (Exception ex) when (ex is OperationCanceledException
                                    || (ex is RpcException { StatusCode: StatusCode.Cancelled }))
         {
-            item.State = MessageTransferState.Canceled;
+            Notify("File sending was cancelled.");
+            Messages.Remove(item);
         }
         catch (Exception ex)
         {
