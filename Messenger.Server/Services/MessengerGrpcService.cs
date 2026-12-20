@@ -18,7 +18,6 @@ public partial class MessengerGrpcService(
     RabbitMqBrokerService broker)
     : MessengerService.MessengerServiceBase
 {
-    private const int MaxLoginLength = 32;
     private const int MaxPasswordLength = 128;
 
     [GeneratedRegex(@"^[a-z0-9_]{1,32}\z")]
@@ -115,9 +114,8 @@ public partial class MessengerGrpcService(
 
     private async Task<Guid?> GetUserIdOrNullAsync(Auth? auth)
     {
-        if (auth is null)
-            return null;
-        return await sessions.TryGetUserId(auth.Token);
+        var session = await sessions.ValidateAccessTokenAsync(auth?.Token);
+        return session?.UserId;
     }
 
     public override async Task<SendStatus> SendContactRequest(OutcomeContactRequest request, ServerCallContext context)
@@ -294,8 +292,13 @@ public partial class MessengerGrpcService(
         IServerStreamWriter<ContactEvent> responseStream,
         ServerCallContext context)
     {
-        var userId = await GetUserIdOrNullAsync(request)
+        var session = await sessions.ValidateAccessTokenAsync(request?.Token)
             ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
+
+        using var sessionCts = sessions.BindStreamToSession(session, context.CancellationToken);
+        var ct = sessionCts.Token;
+
+        var userId = session.UserId;
 
         var reader = contactEvents.Subscribe(userId);
 
@@ -307,7 +310,7 @@ public partial class MessengerGrpcService(
                       room => room.RequesterId,
                       user => user.Id,
                       (room, user) => new { Room = room, RequesterLogin = user.Login })
-                .ToListAsync(context.CancellationToken);
+                .ToListAsync(ct);
 
             foreach (var item in pendingRooms)
             {
@@ -328,7 +331,7 @@ public partial class MessengerGrpcService(
                             PublicKey = item.Room.RequesterPublicKey ?? string.Empty
                         }
                     }
-                }, context.CancellationToken);
+                }, ct);
             }
 
             var closedRoomIds = await db.Rooms
@@ -336,20 +339,24 @@ public partial class MessengerGrpcService(
                          && ((r.RequesterId == userId && !r.RequesterClosed)
                           || (r.AccepterId == userId && !r.AccepterClosed)))
                 .Select(r => r.Id)
-                .ToListAsync(context.CancellationToken);
+                .ToListAsync(ct);
 
             foreach (var closedRoomId in closedRoomIds)
             {
                 await responseStream.WriteAsync(new ContactEvent
                 {
                     RoomWasClosed = new RoomWasClosed { RoomId = closedRoomId.ToString() }
-                }, context.CancellationToken);
+                }, ct);
             }
 
-            await foreach (var contactEvent in reader.ReadAllAsync(context.CancellationToken))
+            await foreach (var contactEvent in reader.ReadAllAsync(ct))
             {
-                await responseStream.WriteAsync(contactEvent, context.CancellationToken);
+                await responseStream.WriteAsync(contactEvent, ct);
             }
+        }
+        catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
+        {
+            throw new RpcException(new Status(StatusCode.Unauthenticated, "Session expired or revoked."));
         }
         catch (OperationCanceledException)
         {
@@ -575,8 +582,9 @@ public partial class MessengerGrpcService(
 
         var init = requestStream.Current.Init;
 
-        var userId = await GetUserIdOrNullAsync(init.Auth)
+        var session = await sessions.ValidateAccessTokenAsync(init.Auth?.Token)
             ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
+        var userId = session.UserId;
 
         if (!Guid.TryParse(init.RoomId, out var roomId))
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid room ID."));
@@ -599,7 +607,7 @@ public partial class MessengerGrpcService(
         if (!canSubscribe)
             throw new RpcException(new Status(StatusCode.FailedPrecondition, "Room is not active or already closed by you."));
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        using var linkedCts = sessions.BindStreamToSession(session, context.CancellationToken);
         var linkedToken = linkedCts.Token;
 
         var writeLock = new SemaphoreSlim(1, 1);
@@ -643,6 +651,10 @@ public partial class MessengerGrpcService(
                     }
                 },
                 linkedToken);
+        }
+        catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
+        {
+            throw new RpcException(new Status(StatusCode.Unauthenticated, "Session expired or revoked."));
         }
         catch (OperationCanceledException)
         {
