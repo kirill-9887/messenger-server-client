@@ -50,12 +50,16 @@ public partial class MessageItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(ImageBitmap))]
     private MessageTransferState _state;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCancel))]
+    private CancellationTokenSource? _ctSourse;
+
     public bool IsInProgress => State is MessageTransferState.Encrypting
                                       or MessageTransferState.Uploading
                                       or MessageTransferState.Downloading
                                       or MessageTransferState.Decrypting;
 
-    public bool CanCancel => IsInProgress && ctSourse != null;
+    public bool CanCancel => IsInProgress && CtSourse != null && !CtSourse.IsCancellationRequested;
 
     public bool CanOpen => State == MessageTransferState.Completed
                                  && !string.IsNullOrEmpty(LocalFilePath)
@@ -91,14 +95,12 @@ public partial class MessageItem : ObservableObject
         _ => string.Empty
     };
 
-    public CancellationTokenSource? ctSourse { get; set; }
-
     public void CancelTransfer()
     {
         if (CanCancel)
         {
-            ctSourse?.Cancel();
-            State = MessageTransferState.Canceled;
+            CtSourse?.Cancel();
+            OnPropertyChanged(nameof(CanCancel));
         }
     }
 

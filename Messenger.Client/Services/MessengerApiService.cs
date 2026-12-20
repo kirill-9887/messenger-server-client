@@ -725,15 +725,18 @@ public class MessengerApiService : IDisposable
         }
     }
 
-    public async Task SendTextMessageAsync(Guid roomId, ICipher cipher, CryptMode mode, PaddMode paddMode, MessageItem item, CancellationToken ct)
+    public async Task SendTextMessageAsync(Guid roomId, ICipher cipher, CryptMode mode,
+        PaddMode paddMode, MessageItem item, CancellationToken ct)
     {
-        item.State = MessageTransferState.Uploading;
+        item.State = MessageTransferState.Encrypting;
         item.Progress = 50;
 
         byte[] textBytes = Encoding.UTF8.GetBytes(item.TextContent ?? string.Empty);
 
         var encryptor = new SymmetricEncryptor(cipher, mode, paddMode, null);
         var encrypted = encryptor.EncryptBytes(textBytes, ct);
+
+        item.State = MessageTransferState.Uploading;
 
         var msg = new Message
         {
@@ -800,7 +803,7 @@ public class MessengerApiService : IDisposable
                 uint totalFrags = (uint)Math.Max(1, (fs.Length + fragSize - 1) / fragSize);
 
                 var encryptorForName = new SymmetricEncryptor(cipher, mode, paddMode, null);
-                var encryptedNameBytes = encryptorForName.EncryptBytes(nameBytes);
+                var encryptedNameBytes = encryptorForName.EncryptBytes(nameBytes, ct);
 
                 var fileDescriptionMsg = new Message
                 {
