@@ -122,7 +122,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                     TextContent = msg.TextContent,
                     FileName = msg.FileName,
                     LocalFilePath = msg.LocalFilePath,
-                    FileSize = msg.FileSize,
+                    FileSize = msg.EncFileSize,
                     Timestamp = msg.Timestamp
                 });
             }
@@ -158,7 +158,8 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                 {
                     string safeName = Path.GetFileName(msg.FileName);
                     var finalPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{msg.Id}_{safeName}");
-                    _ = ResumeDecryptSingleFileAsync(msg.Id, msg.Iv, safeName, encPath, finalPath, uiItem, ct);
+                    _ = ResumeDecryptSingleFileAsync(
+                        msg.Id, msg.Iv, safeName, encPath, finalPath, msg.OrigFileSize, uiItem, ct);
                 }
                 else
                 {
@@ -184,13 +185,13 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     }
 
     private async Task ResumeDecryptSingleFileAsync(Guid messageId, byte[]? iv, string safeName,
-        string encPath, string finalPath, MessageItem? uiItem, CancellationToken ct = default)
+        string encPath, string finalPath, long? originalSize, MessageItem? uiItem, CancellationToken ct = default)
     {
         try
         {
             await _apiService.DecryptFileAsync(
                 RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
-                iv, encPath, finalPath, uiItem?.GetProgress(), ct);
+                iv, encPath, finalPath, uiItem?.GetProgress(), originalSize, ct);
 
             await using var db = await _apiService.DbFactory().CreateDbContextAsync(CancellationToken.None);
             await db.Messages
@@ -259,7 +260,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                 {
                     FileId = msg.Id.ToString(),
                     TotalFrags = msg.TotalFrags,
-                    TotalEncryptedSize = msg.FileSize
+                    TotalEncryptedSize = msg.EncFileSize
                 };
 
                 var fileState = new IncomingFileState(meta, uiItem,
@@ -357,7 +358,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         await FlushAllIncomeFiles(ct);
 
         var textBytes = _apiService.DecryptTextMessage(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
-            msg.Iv.ToByteArray(), msg.TextMsg.Text.ToByteArray());
+            msg.Iv.ToByteArray(), msg.TextMsg.Text.ToByteArray(), msg.TextMsg.OriginalSize);
         string text = Encoding.UTF8.GetString(textBytes);
 
         Guid.TryParse(msg.Id, out var msgId);
@@ -398,7 +399,9 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         string fileId = msg.FileDescription.Meta.FileId;
 
         var nameBytes = _apiService.DecryptFileName(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
-            msg.FileDescription.Iv.ToByteArray(), msg.FileDescription.EncryptedFilename.ToByteArray());
+            msg.FileDescription.Iv.ToByteArray(), msg.FileDescription.EncryptedFilename.ToByteArray(),
+            msg.FileDescription.OriginalFilenameSize);
+
         string fileName = Encoding.UTF8.GetString(nameBytes);
 
         var fileState = await GetOrAddFileState(msg.FileDescription.Meta, msg.SentAt, ct);
@@ -425,6 +428,8 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                 localMsg.FileName = fileName;
                 localMsg.ContentType = contentType;
                 localMsg.Iv = msg.Iv.ToByteArray();
+                if (msg.FileDescription.Meta.OriginalSize >= 0)
+                    localMsg.OrigFileSize = msg.FileDescription.Meta.OriginalSize;
                 await db.SaveChangesAsync(ct);
             }
         }
@@ -545,7 +550,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                 IsIncoming = true,
                 ContentType = MessageContentType.File,
                 State = MessageTransferState.Downloading,
-                FileSize = meta.TotalEncryptedSize,
+                EncFileSize = meta.TotalEncryptedSize,
                 TotalFrags = meta.TotalFrags,
                 ReceivedBitset = bitsetLen > 0 ? new byte[bitsetLen] : null,
                 Timestamp = dateTime.ToDateTime(),
@@ -645,7 +650,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             var finalPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{fileState.FileId}_{safeName}");
 
             await _apiService.DecryptFileAsync(RoomItem.Id, RoomItem.CryptMode, RoomItem.PaddingMode,
-                localMsg.Iv, encPath, finalPath, fileState.UiItem.GetProgress(), ct);
+                localMsg.Iv, encPath, finalPath, fileState.UiItem.GetProgress(), localMsg.OrigFileSize, ct);
 
             localMsg.LocalFilePath = finalPath;
             localMsg.State = MessageTransferState.Completed;

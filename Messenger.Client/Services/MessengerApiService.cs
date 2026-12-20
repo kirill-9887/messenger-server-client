@@ -718,7 +718,8 @@ public class MessengerApiService : IDisposable
             Iv = encryptor.IV is null ? ByteString.Empty : ByteString.CopyFrom(encryptor.IV),
             TextMsg = new TextMessage
             {
-                Text = ByteString.CopyFrom(encrypted)
+                Text = ByteString.CopyFrom(encrypted),
+                OriginalSize = textBytes.Length,
             }
         };
 
@@ -744,10 +745,10 @@ public class MessengerApiService : IDisposable
     }
 
     public byte[] DecryptTextMessage(Guid roomId, CryptMode mode, PaddMode paddMode,
-        byte[]? iv, byte[] textBytes, CancellationToken ct = default)
+        byte[]? iv, byte[] textBytes, int? originalSize = null, CancellationToken ct = default)
     {
         var encryptor = new SymmetricEncryptor(_roomIdToCipher[roomId], mode, paddMode, iv);
-        return encryptor.DecryptBytes(textBytes, ct);
+        return encryptor.DecryptBytes(textBytes, originalSize, ct);
     }
 
     public async Task SendFileMessageAsync(Guid roomId, CryptMode mode, PaddMode paddMode,
@@ -790,9 +791,11 @@ public class MessengerApiService : IDisposable
                             FileId = fileId,
                             TotalFrags = totalFrags,
                             TotalEncryptedSize = totalSize,
+                            OriginalSize = item.FileSize,
                         },
                         Iv = encryptorForName.IV is null ? ByteString.Empty : ByteString.CopyFrom(encryptorForName.IV),
-                        EncryptedFilename = ByteString.CopyFrom(encryptedNameBytes)
+                        EncryptedFilename = ByteString.CopyFrom(encryptedNameBytes),
+                        OriginalFilenameSize = nameBytes.Length,
                     }
                 };
 
@@ -853,7 +856,7 @@ public class MessengerApiService : IDisposable
                 State = MessageTransferState.Completed,
                 FileName = item.FileName,
                 LocalFilePath = storedPath,
-                FileSize = item.FileSize,
+                EncFileSize = item.FileSize,
                 Timestamp = DateTime.UtcNow,
             };
 
@@ -871,14 +874,15 @@ public class MessengerApiService : IDisposable
     }
 
     public byte[] DecryptFileName(Guid roomId, CryptMode mode, PaddMode paddMode,
-        byte[]? iv, byte[] nameBytes, CancellationToken ct = default)
+        byte[]? iv, byte[] nameBytes, int? originalSize = null, CancellationToken ct = default)
     {
         var encryptor = new SymmetricEncryptor(_roomIdToCipher[roomId], mode, paddMode, iv);
-        return encryptor.DecryptBytes(nameBytes, ct);
+        return encryptor.DecryptBytes(nameBytes, originalSize, ct);
     }
 
     public async Task DecryptFileAsync(Guid roomId, CryptMode mode, PaddMode paddMode, byte[]? iv,
-        string sourceFilePath, string destFilePath, IProgress<double>? progress, CancellationToken ct = default)
+        string sourceFilePath, string destFilePath, IProgress<double>? progress,
+        long? originalSize = null, CancellationToken ct = default)
     {
         try
         {
@@ -886,7 +890,8 @@ public class MessengerApiService : IDisposable
 
             var encryptor = new SymmetricEncryptor(cipher, mode, paddMode, iv);
 
-            await Task.Run(() => encryptor.DecryptFileAsync(sourceFilePath, destFilePath, progress, ct), ct);
+            await Task.Run(() => encryptor.DecryptFileAsync(sourceFilePath, destFilePath, progress, originalSize, ct),
+                                                            ct);
 
             if (File.Exists(sourceFilePath))
             {

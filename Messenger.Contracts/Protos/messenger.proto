@@ -234,6 +234,7 @@ message Message {
 
 message TextMessage {
   bytes text = 1;
+  int32 original_size = 2;
 }
 
 message FileMeta {
@@ -241,12 +242,14 @@ message FileMeta {
   uint32 frag_index = 2;
   uint32 total_frags = 3;
   int64 total_encrypted_size = 4;
+  int64 original_size = 5;
 }
 
 message FileDescription {
   FileMeta meta = 1;
   bytes iv = 2;
   bytes encrypted_filename = 3;
+  int32 original_filename_size = 4;
 }
 
 message FileFragment {

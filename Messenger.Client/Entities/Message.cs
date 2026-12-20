@@ -15,7 +15,8 @@ namespace Messenger.Client.Entities
 
         public string? FileName { get; set; }
         public string? LocalFilePath { get; set; }
-        public long FileSize { get; set; }
+        public long EncFileSize { get; set; }
+        public long? OrigFileSize { get; set; }
         public uint TotalFrags { get; set; }
         public byte[]? ReceivedBitset { get; set; }
         public byte[]? Iv { get; set; }

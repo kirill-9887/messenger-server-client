@@ -407,7 +407,7 @@ public class SymmetricEncryptor
         return outputBuf;
     }
 
-    public byte[] DecryptBytes(byte[] encryptedData, CancellationToken ct = default)
+    public byte[] DecryptBytes(byte[] encryptedData, int? originalSize = null, CancellationToken ct = default)
     {
         int totalBytes = encryptedData.Length;
 
@@ -441,6 +441,12 @@ public class SymmetricEncryptor
         }
 
         int bytesToWrite = RemovePadding(writeBuf.AsSpan(0, totalBytes), totalBytes);
+
+        if (_padding == PaddMode.Zeros && originalSize is not null
+            && originalSize.Value >= 0 && originalSize.Value <= bytesToWrite)
+        {
+            bytesToWrite = originalSize.Value;
+        }
 
         return bytesToWrite == totalBytes ? writeBuf : writeBuf.AsSpan(0, bytesToWrite).ToArray();
     }
@@ -553,7 +559,8 @@ public class SymmetricEncryptor
     }
 
     public async Task DecryptFileAsync(string pathIn, string pathOut,
-        IProgress<double>? progress = null, CancellationToken ct = default)
+        IProgress<double>? progress = null, long? originalSize = null,
+        CancellationToken ct = default)
     {
         await using var fileIn = new FileStream(
             pathIn, FileMode.Open, FileAccess.Read, FileShare.Read,
@@ -619,6 +626,16 @@ public class SymmetricEncryptor
             if (totalBytesProcessed == totalBytes)
             {
                 bytesToWrite = RemovePadding(writeBuf.AsSpan(0, bytesRead), bytesRead);
+
+                if (_padding == PaddMode.Zeros && originalSize is not null)
+                {
+                    var alreadyWritten = totalBytesProcessed - bytesRead;
+                    var remainingOriginal = originalSize.Value - alreadyWritten;
+                    if (remainingOriginal >= 0 && remainingOriginal <= bytesToWrite)
+                    {
+                        bytesToWrite = (int)remainingOriginal;
+                    }
+                }
             }
 
             if (bytesToWrite > 0)
