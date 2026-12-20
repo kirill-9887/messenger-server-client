@@ -485,6 +485,9 @@ public class MessengerApiService : IDisposable
 
     public async Task LoadCipher(Guid roomId, CancellationToken ct = default)
     {
+        if (_roomIdToCipher.ContainsKey(roomId))
+            return;
+
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var roomData = await db.Rooms
             .Where(r => r.Id == roomId)
@@ -514,6 +517,8 @@ public class MessengerApiService : IDisposable
     public async IAsyncEnumerable<(Message Msg, Func<ulong, Task> AckAsync)> SubscribeOnMessagesAsync(
         Guid roomId, [EnumeratorCancellation] CancellationToken ct = default)
     {
+        await LoadCipher(roomId, ct);
+
         try
         {
             while (!ct.IsCancellationRequested)
@@ -638,13 +643,13 @@ public class MessengerApiService : IDisposable
         await db.SaveChangesAsync(ct);
     }
 
-    public async Task MarkRoomClosedAsync(Guid roomId, CancellationToken ct = default)
+    public async Task MarkRoomClosedAsync(Guid roomId, bool clearKey, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId, ct);
         if (room is not null)
         {
-            room.CloseRoom();
+            room.CloseRoom(clearKey);
             await db.SaveChangesAsync(ct);
         }
     }
@@ -691,7 +696,7 @@ public class MessengerApiService : IDisposable
         var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId, CancellationToken.None);
         if (room is not null)
         {
-            room.CloseRoom();
+            room.CloseRoom(clearKey: true);
             db.Rooms.Remove(room);
             await db.SaveChangesAsync(CancellationToken.None);
         }

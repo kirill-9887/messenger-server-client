@@ -6,18 +6,16 @@ namespace Messenger.Server.Entities
     {
         public Guid Id { get; set; }
 
-        public RoomStatus Status { get; set; } = RoomStatus.PendingHandshake;
-
         public Guid RequesterId { get; set; }
-
         public Guid AccepterId { get; set; }
 
+        public RoomStatus Status { get; set; } = RoomStatus.PendingHandshake;
+        public bool RequesterClosed { get; set; }
+        public bool AccepterClosed { get; set; }
+
         public CipherAlgorithm CipherAlgorithm { get; set; }
-
         public int KeySize { get; set; }
-
         public CryptMode CryptMode { get; set; }
-
         public PaddMode PaddingMode { get; set; }
 
         public string? DhP { get; set; }

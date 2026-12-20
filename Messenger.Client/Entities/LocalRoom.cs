@@ -34,9 +34,9 @@ namespace Messenger.Client.Entities
             Status = LocalRoomStatus.Ready;
         }
 
-        public void CloseRoom()
+        public void CloseRoom(bool clearKey)
         {
-            if (SessionKey != null)
+            if (clearKey && SessionKey != null)
             {
                 Array.Clear(SessionKey, 0, SessionKey.Length);
                 SessionKey = null;

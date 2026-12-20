@@ -6,10 +6,16 @@ using Messenger.Server.Data;
 using Messenger.Server.Entities;
 using Messenger.ServiceContracts;
 using Microsoft.EntityFrameworkCore;
+using RabbitMQ.Client.Exceptions;
 
 namespace Messenger.Server.Services;
 
-public class MessengerGrpcService(AppDbContext db, SessionManager sessions, ContactEventManager contactEvents, RabbitMqBrokerService broker) : MessengerService.MessengerServiceBase
+public class MessengerGrpcService(
+    AppDbContext db,
+    SessionManager sessions,
+    ContactEventManager contactEvents,
+    RabbitMqBrokerService broker)
+    : MessengerService.MessengerServiceBase
 {
     public override async Task<SendStatus> Register(AuthRequest request, ServerCallContext context)
     {
@@ -434,42 +440,41 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
             ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
 
         if (!Guid.TryParse(request.RoomId, out var roomId))
-        {
             return new SendStatus { Success = false, Message = "Invalid room ID format." };
-        }
 
         if (string.IsNullOrWhiteSpace(request.PublicKey))
-        {
             return new SendStatus { Success = false, Message = "Public key is empty." };
-        }
 
-        var room = await db.Rooms
-            .Where(r => r.Id == roomId && r.AccepterId == userId)
-            .FirstOrDefaultAsync(context.CancellationToken);
+        int updated = await db.Rooms
+            .Where(r => r.Id == roomId
+                     && r.AccepterId == userId
+                     && r.Status == RoomStatus.PendingHandshake)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.AccepterPublicKey, request.PublicKey)
+                .SetProperty(r => r.Status, RoomStatus.Active),
+                context.CancellationToken);
 
-        if (room is null)
+        if (updated == 0)
+            return new SendStatus { Success = false, Message = "Room not found, already accepted, or closed." };
+
+        var requesterId = await db.Rooms
+           .Where(r => r.Id == roomId)
+           .Select(r => r.RequesterId)
+           .FirstOrDefaultAsync(context.CancellationToken);
+
+        if (requesterId != Guid.Empty)
         {
-            return new SendStatus { Success = false, Message = "Room not found." };
-        }
+            await broker.CreateRoomQueuesAsync(roomId, requesterId, userId, context.CancellationToken);
 
-        if (room.Status == RoomStatus.Active)
-        {
-            return new SendStatus { Success = false, Message = "Room is already accepted." };
-        }
-
-        room.AccepterPublicKey = request.PublicKey;
-        room.Status = RoomStatus.Active;
-
-        await db.SaveChangesAsync(context.CancellationToken);
-
-        await contactEvents.NotifyAsync(room.RequesterId, new ContactEvent
-        {
-            NewRoomAccept = new IncomeNewRoomAccept
+            await contactEvents.NotifyAsync(requesterId, new ContactEvent
             {
-                RoomId = room.Id.ToString(),
-                PublicKey = request.PublicKey
-            }
-        });
+                NewRoomAccept = new IncomeNewRoomAccept
+                {
+                    RoomId = roomId.ToString(),
+                    PublicKey = request.PublicKey
+                }
+            });
+        }
 
         return new SendStatus { Success = true };
     }
@@ -533,25 +538,31 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
             ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
 
         if (!Guid.TryParse(request.Msg.RoomId, out var roomId))
-        {
             return new SendStatus { Success = false, Message = "Invalid room ID." };
-        }
 
         var room = await db.Rooms
-            .Where(r => r.Id == roomId && (r.RequesterId == userId || r.AccepterId == userId))
+            .AsNoTracking()
+            .Where(r => r.Id == roomId
+                     && (r.RequesterId == userId || r.AccepterId == userId)
+                     && r.Status == RoomStatus.Active)
+            .Select(r => new { r.RequesterId, r.AccepterId })
             .FirstOrDefaultAsync(context.CancellationToken);
 
-        if (room is null || room.Status != RoomStatus.Active)
-        {
+        if (room is null)
             return new SendStatus { Success = false, Message = "Room is not active or does not exist." };
-        }
 
         request.Msg.Id = Guid.NewGuid().ToString();
         request.Msg.SentAt = Timestamp.FromDateTime(DateTime.UtcNow);
 
         Guid recipientId = room.RequesterId == userId ? room.AccepterId : room.RequesterId;
-
-        await broker.PublishMessageAsync(roomId, recipientId, request.Msg, context.CancellationToken);
+        try
+        {
+            await broker.PublishMessageAsync(roomId, recipientId, request.Msg, context.CancellationToken);
+        }
+        catch (PublishException)
+        {
+            return new SendStatus { Success = false, Message = "Internal error (broker did not confirm message delivery)." };
+        }
 
         return new SendStatus { Success = true };
     }
@@ -573,25 +584,29 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
             ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid or expired token."));
 
         if (!Guid.TryParse(init.RoomId, out var roomId))
-        {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid room ID."));
-        }
 
         var room = await db.Rooms
-            .Where(r => r.Id == roomId && (r.RequesterId == userId || r.AccepterId == userId))
+            .AsNoTracking()
+            .Where(r => r.Id == roomId
+                     && (r.RequesterId == userId || r.AccepterId == userId))
+            .Select(r => new { r.Status, r.RequesterId, r.RequesterClosed, r.AccepterClosed })
             .FirstOrDefaultAsync(context.CancellationToken);
 
         if (room is null)
-        {
             throw new RpcException(new Status(StatusCode.NotFound, "Room not found or access denied."));
-        }
 
-        if (room.Status == RoomStatus.Closed)
-        {
-            throw new RpcException(new Status(StatusCode.FailedPrecondition, "Room is closed."));
-        }
+        bool isUserClosed = room.RequesterId == userId ? room.RequesterClosed : room.AccepterClosed;
+
+        bool canSubscribe = room.Status == RoomStatus.Active
+                            || (room.Status == RoomStatus.Closed && !isUserClosed);
+
+        if (!canSubscribe)
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "Room is not active or already closed by you."));
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        var linkedToken = linkedCts.Token;
+
         var writeLock = new SemaphoreSlim(1, 1);
         int ackReaderStarted = 0;
 
@@ -608,7 +623,7 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
                         {
                             try
                             {
-                                while (await requestStream.MoveNext(linkedCts.Token))
+                                while (await requestStream.MoveNext(linkedToken))
                                 {
                                     if (requestStream.Current.PayloadCase == SubscribeRoomClientMessage.PayloadOneofCase.Ack)
                                     {
@@ -620,26 +635,22 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
                             {
                                 linkedCts.Cancel();
                             }
-                        }, linkedCts.Token);
+                        }, linkedToken);
                     }
-                    await writeLock.WaitAsync(linkedCts.Token);
+                    await writeLock.WaitAsync(linkedToken);
                     try
                     {
-                        await responseStream.WriteAsync(msg, linkedCts.Token);
+                        await responseStream.WriteAsync(msg, linkedToken);
                     }
                     finally
                     {
                         writeLock.Release();
                     }
                 },
-                linkedCts.Token);
+                linkedToken);
         }
         catch (OperationCanceledException)
         {
-        }
-        finally
-        {
-            linkedCts.Cancel();
         }
     }
 
@@ -652,29 +663,57 @@ public class MessengerGrpcService(AppDbContext db, SessionManager sessions, Cont
             return new SendStatus { Success = false, Message = "Invalid room ID." };
 
         var room = await db.Rooms
-            .FirstOrDefaultAsync(r => r.Id == roomId && (r.RequesterId == userId || r.AccepterId == userId), context.CancellationToken);
+            .AsNoTracking()
+            .Where(r => r.Id == roomId && (r.RequesterId == userId || r.AccepterId == userId))
+            .Select(r => new { r.Id, r.Status, r.RequesterId, r.AccepterId, r.RequesterClosed, r.AccepterClosed })
+            .FirstOrDefaultAsync(context.CancellationToken);
 
         if (room is null)
-        {
             return new SendStatus { Success = true, Message = "Room not found." };
-        }
 
-        if (room.Status == RoomStatus.Closed)
+        bool isRequester = room.RequesterId == userId;
+        Guid peerId = isRequester ? room.AccepterId : room.RequesterId;
+
+        if (isRequester)
         {
-            await broker.DeleteRoomQueuesAsync(room.Id, room.RequesterId, room.AccepterId, context.CancellationToken);
-
-            db.Rooms.Remove(room);
-            await db.SaveChangesAsync(context.CancellationToken);
+            await db.Rooms
+                .Where(r => r.Id == roomId && !r.RequesterClosed)
+                .ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.Status, RoomStatus.Closed)
+                .SetProperty(r => r.RequesterClosed, true),
+                context.CancellationToken);
         }
         else
         {
-            room.Status = RoomStatus.Closed;
-            await db.SaveChangesAsync(context.CancellationToken);
+            await db.Rooms
+                .Where(r => r.Id == roomId && !r.AccepterClosed)
+                .ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.Status, RoomStatus.Closed)
+                .SetProperty(r => r.AccepterClosed, true),
+                context.CancellationToken);
+        }
 
-            await contactEvents.NotifyAsync(room.AccepterId == userId ? room.RequesterId : room.AccepterId, new ContactEvent
+        int deletedRows = await db.Rooms
+            .Where(r => r.Id == roomId && r.RequesterClosed && r.AccepterClosed)
+            .ExecuteDeleteAsync(context.CancellationToken);
+
+        try
+        {
+            if (deletedRows > 0)
             {
-                RoomWasClosed = new RoomWasClosed { RoomId = roomId.ToString() }
-            });
+                await broker.DeleteRoomQueuesAsync(roomId, room.RequesterId, room.AccepterId, context.CancellationToken);
+            }
+            else
+            {
+                await broker.DeleteUserQueueAsync(roomId, userId, context.CancellationToken);
+                await contactEvents.NotifyAsync(peerId, new ContactEvent
+                {
+                    RoomWasClosed = new RoomWasClosed { RoomId = roomId.ToString() }
+                });
+            }
+        }
+        catch
+        {
         }
 
         return new SendStatus { Success = true };

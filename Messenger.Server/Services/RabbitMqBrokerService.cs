@@ -2,6 +2,7 @@
 using Messenger.ServiceContracts;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 
 namespace Messenger.Server.Services;
 
@@ -9,6 +10,7 @@ public class RabbitMqBrokerService : IAsyncDisposable
 {
     private readonly IConnection _connection;
     private readonly IChannel _publishChannel;
+    private readonly SemaphoreSlim _channelLock = new(1, 1);
 
     private RabbitMqBrokerService(IConnection connection, IChannel publishChannel)
     {
@@ -20,30 +22,61 @@ public class RabbitMqBrokerService : IAsyncDisposable
     {
         var factory = new ConnectionFactory { HostName = hostName };
         var connection = await factory.CreateConnectionAsync();
-        var channel = await connection.CreateChannelAsync();
+
+        var channelOptions = new CreateChannelOptions(
+           publisherConfirmationsEnabled: true,
+           publisherConfirmationTrackingEnabled: true);
+
+        var channel = await connection.CreateChannelAsync(channelOptions);
         return new RabbitMqBrokerService(connection, channel);
     }
 
     private static string GetQueueName(Guid roomId, Guid userId) => $"room_{roomId:N}_user_{userId:N}";
 
+    public async Task CreateRoomQueuesAsync(Guid roomId, Guid user1Id, Guid user2Id, CancellationToken ct = default)
+    {
+        await _channelLock.WaitAsync(ct);
+        try
+        {
+            await _publishChannel.QueueDeclareAsync(
+                queue: GetQueueName(roomId, user1Id),
+                durable: true,
+                exclusive: false,
+                autoDelete: false,
+                cancellationToken: ct);
+
+            await _publishChannel.QueueDeclareAsync(
+                queue: GetQueueName(roomId, user2Id),
+                durable: true,
+                exclusive: false,
+                autoDelete: false,
+                cancellationToken: ct);
+        }
+        finally
+        {
+            _channelLock.Release();
+        }
+    }
+
     public async Task PublishMessageAsync(Guid roomId, Guid recipientId, Message message, CancellationToken ct = default)
     {
         var queueName = GetQueueName(roomId, recipientId);
 
-        await _publishChannel.QueueDeclareAsync(
-            queue: queueName,
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
-            cancellationToken: ct);
-
-        await _publishChannel.BasicPublishAsync(
-            exchange: string.Empty,
-            routingKey: queueName,
-            mandatory: false,
-            basicProperties: new BasicProperties { Persistent = true },
-            body: message.ToByteArray(),
-            cancellationToken: ct);
+        await _channelLock.WaitAsync(ct);
+        try
+        {
+            await _publishChannel.BasicPublishAsync(
+                exchange: string.Empty,
+                routingKey: queueName,
+                mandatory: true,
+                basicProperties: new BasicProperties { Persistent = true },
+                body: message.ToByteArray(),
+                cancellationToken: ct);
+        }
+        finally
+        {
+            _channelLock.Release();
+        }
     }
 
     public async Task ConsumeMessagesAsync(
@@ -54,13 +87,6 @@ public class RabbitMqBrokerService : IAsyncDisposable
     {
         await using var channel = await _connection.CreateChannelAsync(cancellationToken: ct);
         var queueName = GetQueueName(roomId, userId);
-
-        await channel.QueueDeclareAsync(
-            queue: queueName,
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
-            cancellationToken: ct);
 
         await channel.BasicQosAsync(
             prefetchSize: 0,
@@ -73,12 +99,12 @@ public class RabbitMqBrokerService : IAsyncDisposable
         async Task AckUpToAsync(ulong deliveryTag)
         {
             if (!channel.IsOpen) return;
-            await ackLock.WaitAsync(ct);
+            await ackLock.WaitAsync(CancellationToken.None);
             try
             {
                 if (channel.IsOpen)
                 {
-                    await channel.BasicAckAsync(deliveryTag, multiple: true, cancellationToken: ct);
+                    await channel.BasicAckAsync(deliveryTag, multiple: true, CancellationToken.None);
                 }
             }
             finally
@@ -91,6 +117,13 @@ public class RabbitMqBrokerService : IAsyncDisposable
         using var reg = ct.Register(() => tcs.TrySetResult());
 
         var consumer = new AsyncEventingBasicConsumer(channel);
+
+        consumer.ShutdownAsync += (_, _) =>
+        {
+            tcs.TrySetResult();
+            return Task.CompletedTask;
+        };
+
         consumer.ReceivedAsync += async (_, ea) =>
         {
             try
@@ -109,29 +142,80 @@ public class RabbitMqBrokerService : IAsyncDisposable
             }
         };
 
-        string consumerTag = await channel.BasicConsumeAsync(
-            queue: queueName,
-            autoAck: false,
-            consumer: consumer,
-            cancellationToken: ct);
+        string consumerTag;
+        try
+        {
+            consumerTag = await channel.BasicConsumeAsync(
+                queue: queueName,
+                autoAck: false,
+                consumer: consumer,
+                cancellationToken: ct);
+        }
+        catch (OperationInterruptedException)
+        {
+            return;
+        }
 
         await tcs.Task;
 
         if (channel.IsOpen)
         {
-            await channel.BasicCancelAsync(consumerTag);
+            try
+            {
+                await channel.BasicCancelAsync(consumerTag);
+            }
+            catch
+            {
+            }
         }
     }
 
-    public async Task DeleteRoomQueuesAsync(Guid roomId, Guid user1Id, Guid user2Id, CancellationToken ct = default)
+    public async Task DeleteUserQueueAsync(Guid roomId, Guid userId,
+        CancellationToken ct = default)
     {
-        await _publishChannel.QueueDeleteAsync(GetQueueName(roomId, user1Id), ifUnused: false, ifEmpty: false, cancellationToken: ct);
-        await _publishChannel.QueueDeleteAsync(GetQueueName(roomId, user2Id), ifUnused: false, ifEmpty: false, cancellationToken: ct);
+        await _channelLock.WaitAsync(ct);
+        try
+        {
+            await _publishChannel.QueueDeleteAsync(
+                GetQueueName(roomId, userId),
+                ifUnused: false,
+                ifEmpty: false,
+                cancellationToken: ct);
+        }
+        finally
+        {
+            _channelLock.Release();
+        }
+    }
+
+    public async Task DeleteRoomQueuesAsync(Guid roomId, Guid user1Id, Guid user2Id,
+        CancellationToken ct = default)
+    {
+        await _channelLock.WaitAsync(ct);
+        try
+        {
+            await _publishChannel.QueueDeleteAsync(
+                GetQueueName(roomId, user1Id),
+                ifUnused: false,
+                ifEmpty: false,
+                cancellationToken: ct);
+
+            await _publishChannel.QueueDeleteAsync(
+                GetQueueName(roomId, user2Id),
+                ifUnused: false,
+                ifEmpty: false,
+                cancellationToken: ct);
+        }
+        finally
+        {
+            _channelLock.Release();
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
         await _publishChannel.DisposeAsync();
         await _connection.DisposeAsync();
+        _channelLock.Dispose();
     }
 }

@@ -56,6 +56,9 @@ namespace Messenger.Server.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("AccepterClosed")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("AccepterId")
                         .HasColumnType("uuid");
 
@@ -82,6 +85,9 @@ namespace Messenger.Server.Migrations
 
                     b.Property<int>("PaddingMode")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("RequesterClosed")
+                        .HasColumnType("boolean");
 
                     b.Property<Guid>("RequesterId")
                         .HasColumnType("uuid");

@@ -349,7 +349,7 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
                 try
                 {
                     var roomId = Guid.Parse(ev.RoomWasClosed.RoomId);
-                    await _apiService.MarkRoomClosedAsync(roomId, ct);
+                    await _apiService.MarkRoomClosedAsync(roomId, clearKey: false, ct);
                     var roomItem = Rooms.FirstOrDefault(r => r.Id == roomId);
                     roomItem?.Status = LocalRoomStatus.Closed;
                 }

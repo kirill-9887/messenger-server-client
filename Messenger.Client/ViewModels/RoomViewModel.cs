@@ -65,9 +65,6 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     {
         await LoadHistoryAsync(ct);
 
-        if (RoomItem.Status is LocalRoomStatus.Closed)
-            return;
-
         await _apiService.LoadCipher(room.Id, ct);
         await DecryptInterruptedAsync(ct);
         await RestoreIncompleteDownloadsAsync(ct);
@@ -333,7 +330,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         catch (RpcException ex) when (ex.StatusCode == StatusCode.FailedPrecondition)
         {
             shouldReconnect = false;
-            await _apiService.MarkRoomClosedAsync(RoomItem.Id, cts.Token);
+            await _apiService.MarkRoomClosedAsync(RoomItem.Id, clearKey: false, cts.Token);
             Dispatcher.UIThread.Post(() =>
             {
                 RoomItem.Status = LocalRoomStatus.Closed;
@@ -770,7 +767,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         try
         {
             Dispose();
-            await _apiService.CloseAndRemoveLocalRoomAsync(RoomItem.Id, ct);
+            await _apiService.CloseAndRemoveLocalRoomAsync(RoomItem.Id, CancellationToken.None);
             RoomItem.Status = LocalRoomStatus.Closed;
             _onRoomClosed(RoomItem);
         }
