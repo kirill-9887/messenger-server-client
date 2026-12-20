@@ -321,6 +321,10 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                     case Message.EventOneofCase.FileFrag:
                         await HandleIncomingFileFragmentAsync(msg, ackAsync, cts.Token);
                         break;
+
+                    case Message.EventOneofCase.FileCancel:
+                        await HandleIncomingFileCancelAsync(msg, ackAsync, cts.Token);
+                        break;
                 }
             }
         }
@@ -516,6 +520,40 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         if (completed)
             await TryCompleteIncomingFileAsync(fileState, ct);
+    }
+
+    private async Task HandleIncomingFileCancelAsync(Message msg, Func<ulong, Task> ack, CancellationToken ct)
+    {
+        string fileIdStr = msg.FileCancel.FileId;
+
+        if (_incomingFiles.TryRemove(fileIdStr, out var fileState))
+        {
+            if (Interlocked.Exchange(ref fileState.IsFinalizing, 1) == 0)
+            {
+                await RemoveIncompleteFileAsync(fileState, ct);
+            }
+        }
+        else if (Guid.TryParse(fileIdStr, out var fileGuid))
+        {
+            var tempPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{fileIdStr}.enc.tmp");
+            if (File.Exists(tempPath))
+                File.Delete(tempPath);
+
+            await using var db = await _apiService.DbFactory().CreateDbContextAsync(ct);
+            await db.Messages
+                .Where(m => m.Id == fileGuid && m.State == MessageTransferState.Downloading)
+                .ExecuteDeleteAsync(ct);
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                var uiItem = Messages.FirstOrDefault(m => m.Id == fileGuid);
+                if (uiItem is not null)
+                    Messages.Remove(uiItem);
+            });
+        }
+
+        await FlushAllIncomeFiles(ct);
+        await ack(msg.DeliveryTag);
     }
 
     private async Task SaveCheckpointAsync(IncomingFileState fileState, CancellationToken ct)

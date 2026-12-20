@@ -227,8 +227,9 @@ message Message {
     TextMessage text_msg = 5;
     FileDescription file_description = 6;
     FileFragment file_frag = 7;
+    FileCancel file_cancel = 8;
   }
-  uint64 delivery_tag = 8;
+  uint64 delivery_tag = 9;
 }
 
 message TextMessage {
@@ -254,6 +255,10 @@ message FileDescription {
 message FileFragment {
   FileMeta meta = 1;
   bytes data = 2;
+}
+
+message FileCancel {
+  string file_id = 1;
 }
 
 message MessageRequest {

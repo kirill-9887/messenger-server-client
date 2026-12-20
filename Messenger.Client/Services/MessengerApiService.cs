@@ -870,6 +870,22 @@ public class MessengerApiService : IDisposable
 
             item.Timestamp = localMsg.Timestamp;
         }
+        catch (Exception ex) when (ex is OperationCanceledException or RpcException { StatusCode: StatusCode.Cancelled })
+        {
+            try
+            {
+                var cancelMsg = new Message
+                {
+                    RoomId = roomId.ToString(),
+                    FileCancel = new FileCancel { FileId = fileId }
+                };
+                await SendMessageAsync(cancelMsg, CancellationToken.None);
+            }
+            catch
+            {
+            }
+            throw;
+        }
         finally
         {
             if (File.Exists(destFilePath))
