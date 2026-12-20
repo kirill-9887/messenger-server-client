@@ -56,16 +56,21 @@ public class MessengerApiService : IDisposable
 
     public async Task<AuthResponse> LoginAsync(string login, string password, CancellationToken ct = default)
     {
+        ClearCiphers();
+
         var request = new AuthRequest { Login = login, Password = password };
         var response = await _client.LoginAsync(request, cancellationToken: ct);
 
-        if (response.Success)
-        {
-            AccessToken = response.AccessToken;
-            RefreshToken = response.RefreshToken;
+        if (!response.Success)
+            return response;
 
-            _dbFactory.InitializeForUser(login, _appDir);
-        }
+        if (!Guid.TryParse(response.AccountId, out var accountId) || accountId == Guid.Empty)
+            return new AuthResponse { Success = false, Message = "Failed parse user id." };
+
+        _dbFactory.InitializeForUser(accountId, _appDir);
+
+        AccessToken = response.AccessToken;
+        RefreshToken = response.RefreshToken;
 
         return response;
     }
@@ -104,6 +109,7 @@ public class MessengerApiService : IDisposable
         finally
         {
             ClearTokens();
+            ClearCiphers();
             _dbFactory.Reset();
         }
     }
@@ -609,8 +615,8 @@ public class MessengerApiService : IDisposable
     {
         get
         {
-            var login = DbFactory().Login ?? throw new InvalidOperationException("Required login for get user directory.");
-            return Path.Combine(_appDir, login);
+            var userId = DbFactory().UserId ?? throw new InvalidOperationException("Required user id for get user directory.");
+            return Path.Combine(_appDir, userId);
         }
     }
 
@@ -912,6 +918,17 @@ public class MessengerApiService : IDisposable
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         await db.Messages.Where(m => m.Id == id).ExecuteDeleteAsync(ct);
+    }
+
+    private void ClearCiphers()
+    {
+        foreach (var item in _roomIdToCipher)
+        {
+            if (_roomIdToCipher.TryRemove(item.Key, out var cipher))
+            {
+                (cipher as IDisposable)?.Dispose();
+            }
+        }
     }
 
     private bool _disposed = false;

@@ -11,15 +11,15 @@ public class UserDatabaseManager : IDbContextFactory<AppDbContext>
 {
     private PooledDbContextFactory<AppDbContext>? _factory;
 
-    public string? Login { get; private set; }
+    public string? UserId { get; private set; }
 
-    public void InitializeForUser(string login, string appDir)
+    public void InitializeForUser(Guid userId, string appDir)
     {
-        var safeLogin = string.Join("_", login.Split(Path.GetInvalidFileNameChars()));
+        var stringId = userId.ToString();
 
-        var userDir = Path.Combine(appDir, safeLogin);
+        var userDir = Path.Combine(appDir, stringId);
         Directory.CreateDirectory(userDir);
-        var dbPath = Path.Combine(userDir, $"messenger_{safeLogin}.db");
+        var dbPath = Path.Combine(userDir, $"messenger_{stringId}.db");
 
         var connectionString = new SqliteConnectionStringBuilder
         {
@@ -32,7 +32,7 @@ public class UserDatabaseManager : IDbContextFactory<AppDbContext>
             .Options;
 
         _factory = new PooledDbContextFactory<AppDbContext>(options);
-        Login = safeLogin;
+        UserId = stringId;
 
         using var db = _factory.CreateDbContext();
         db.Database.EnsureCreated();
@@ -42,14 +42,14 @@ public class UserDatabaseManager : IDbContextFactory<AppDbContext>
     public void Reset()
     {
         _factory = null;
-        Login = null;
+        UserId = null;
         SqliteConnection.ClearAllPools();
     }
 
     public AppDbContext CreateDbContext()
     {
         if (_factory == null)
-            throw new InvalidOperationException("Login is required for db work.");
+            throw new InvalidOperationException("User id is required for db work.");
 
         return _factory.CreateDbContext();
     }
@@ -57,7 +57,7 @@ public class UserDatabaseManager : IDbContextFactory<AppDbContext>
     public Task<AppDbContext> CreateDbContextAsync(CancellationToken ct = default)
     {
         if (_factory == null)
-            throw new InvalidOperationException("Login is required for db work.");
+            throw new InvalidOperationException("User id is required for db work.");
 
         return _factory.CreateDbContextAsync(ct);
     }

@@ -35,6 +35,7 @@ message AuthResponse {
   string access_token = 2;
   string refresh_token = 3;
   string message = 4;
+  string account_id = 5;
 }
 
 message Auth {

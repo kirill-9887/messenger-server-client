@@ -7,41 +7,50 @@ using Messenger.Server.Entities;
 using Messenger.ServiceContracts;
 using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client.Exceptions;
+using System.Text.RegularExpressions;
 
 namespace Messenger.Server.Services;
 
-public class MessengerGrpcService(
+public partial class MessengerGrpcService(
     AppDbContext db,
     SessionManager sessions,
     ContactEventManager contactEvents,
     RabbitMqBrokerService broker)
     : MessengerService.MessengerServiceBase
 {
+    [GeneratedRegex(@"^[a-z0-9_]\z")]
+    private static partial Regex LoginRegex();
+
     public override async Task<SendStatus> Register(AuthRequest request, ServerCallContext context)
     {
         if (string.IsNullOrWhiteSpace(request.Login))
-        {
             return new SendStatus { Success = false, Message = "Login is empty." };
-        }
+
+        if (request.Login.Length > 32)
+            return new SendStatus { Success = false, Message = "Login is too long (> 32 symbols)." };
+
+        if (!LoginRegex().IsMatch(request.Login))
+            return new SendStatus
+            {
+                Success = false,
+                Message = "Login must contain only lowercase letters, digits, or underscores."
+            };
+
         if (string.IsNullOrWhiteSpace(request.Password))
-        {
             return new SendStatus { Success = false, Message = "Password is empty." };
-        }
-        if (request.Login.Length > 64)
-        {
-            return new SendStatus { Success = false, Message = "Login is too long (> 64 symbols)." };
-        }
+
         var userExists = await db.Users
             .AnyAsync(u => u.Login == request.Login, context.CancellationToken);
+
         if (userExists)
-        {
             return new SendStatus { Success = false, Message = "Login already exists." };
-        }
+
         var user = new User
         {
             Login = request.Login,
             PasswordHash = Argon2.Hash(request.Password),
         };
+
         db.Users.Add(user);
         await db.SaveChangesAsync(context.CancellationToken);
 
@@ -56,16 +65,12 @@ public class MessengerGrpcService(
             .FirstOrDefaultAsync();
 
         if (user is null)
-        {
             return new AuthResponse { Success = false, Message = "Invalid login or password." };
-        }
 
         bool isValid = Argon2.Verify(user.PasswordHash, request.Password);
 
         if (!isValid)
-        {
             return new AuthResponse { Success = false, Message = "Invalid login or password." };
-        }
 
         var tokens = await sessions.AddSession(user.Id);
 
@@ -74,6 +79,7 @@ public class MessengerGrpcService(
             Success = true,
             AccessToken = tokens.AccessToken,
             RefreshToken = tokens.RefreshToken,
+            AccountId = user.Id.ToString(),
         };
     }
 

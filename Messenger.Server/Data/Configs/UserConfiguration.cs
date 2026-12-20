@@ -12,7 +12,7 @@ namespace Messenger.Server.Data.Configs
 
             builder.Property(u => u.Login)
                 .IsRequired()
-                .HasMaxLength(64);
+                .HasMaxLength(32);
 
             builder.HasIndex(u => u.Login)
                 .IsUnique();
