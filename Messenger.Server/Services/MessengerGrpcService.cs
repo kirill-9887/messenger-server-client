@@ -357,6 +357,21 @@ public partial class MessengerGrpcService(
                 }, context.CancellationToken);
             }
 
+            var closedRoomIds = await db.Rooms
+                .Where(r => r.Status == RoomStatus.Closed
+                         && ((r.RequesterId == userId && !r.RequesterClosed)
+                          || (r.AccepterId == userId && !r.AccepterClosed)))
+                .Select(r => r.Id)
+                .ToListAsync(context.CancellationToken);
+
+            foreach (var closedRoomId in closedRoomIds)
+            {
+                await responseStream.WriteAsync(new ContactEvent
+                {
+                    RoomWasClosed = new RoomWasClosed { RoomId = closedRoomId.ToString() }
+                }, context.CancellationToken);
+            }
+
             await foreach (var contactEvent in reader.ReadAllAsync(context.CancellationToken))
             {
                 await responseStream.WriteAsync(contactEvent, context.CancellationToken);
