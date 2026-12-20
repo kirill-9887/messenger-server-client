@@ -6,6 +6,14 @@
              x:Class="Messenger.Client.Views.WorkspaceView"
              x:DataType="vm:WorkspaceViewModel">
 <Grid>
+    <ProgressBar IsIndeterminate="True"
+                 IsVisible="{Binding IsReconnecting}"
+                 HorizontalAlignment="Stretch"
+                 VerticalAlignment="Top"
+                 Height="3"
+                 MinHeight="3"
+                 ZIndex="100"/>
+
     <Grid ColumnDefinitions="290, *">
     <Border Grid.Column="0" Background="#1E1E1E" BorderBrush="#333" BorderThickness="0 0 1 0" Padding="12">
         <Grid RowDefinitions="Auto, Auto, *, Auto, *">

@@ -147,7 +147,7 @@ public partial class MessengerGrpcService(
             .Where(u => u.Id == userId)
             .Select(u => new { u.Id, u.Login })
             .FirstAsync(context.CancellationToken);
-        await contactEvents.NotifyAsync(addresseeId, new ContactEvent
+        contactEvents.Notify(addresseeId, new ContactEvent
         {
             Request = new IncomeContactRequest { Login = currentUser.Login }
         });
@@ -201,7 +201,7 @@ public partial class MessengerGrpcService(
                 contact.UpdatedAtUtc = DateTime.UtcNow;
                 await db.SaveChangesAsync(context.CancellationToken);
 
-                await contactEvents.NotifyAsync(requesterId, new ContactEvent
+                contactEvents.Notify(requesterId, new ContactEvent
                 {
                     Accept = new IncomeContactAccept { Login = currentUserLogin, Accept = true }
                 });
@@ -223,7 +223,7 @@ public partial class MessengerGrpcService(
                 contact.UpdatedAtUtc = DateTime.UtcNow;
                 await db.SaveChangesAsync(context.CancellationToken);
 
-                await contactEvents.NotifyAsync(requesterId, new ContactEvent
+                contactEvents.Notify(requesterId, new ContactEvent
                 {
                     Accept = new IncomeContactAccept { Login = currentUserLogin, Accept = false }
                 });
@@ -307,7 +307,7 @@ public partial class MessengerGrpcService(
             .Select(u => u.Login)
             .FirstAsync(context.CancellationToken);
 
-        await contactEvents.NotifyAsync(targetUserId, new ContactEvent
+        contactEvents.Notify(targetUserId, new ContactEvent
         {
             Deleted = new ContactWasDeleted { Login = currentUserLogin }
         });
@@ -367,7 +367,7 @@ public partial class MessengerGrpcService(
         }
         finally
         {
-            contactEvents.Unsubscribe(userId);
+            contactEvents.Unsubscribe(userId, reader);
         }
     }
 
@@ -418,7 +418,7 @@ public partial class MessengerGrpcService(
         db.Rooms.Add(room);
         await db.SaveChangesAsync();
 
-        await contactEvents.NotifyAsync(targetUserId, new ContactEvent
+        contactEvents.Notify(targetUserId, new ContactEvent
         {
             NewRoomRequest = new IncomeNewRoomRequest
             {
@@ -472,7 +472,7 @@ public partial class MessengerGrpcService(
         {
             await broker.CreateRoomQueuesAsync(roomId, requesterId, userId, context.CancellationToken);
 
-            await contactEvents.NotifyAsync(requesterId, new ContactEvent
+            contactEvents.Notify(requesterId, new ContactEvent
             {
                 NewRoomAccept = new IncomeNewRoomAccept
                 {
@@ -712,7 +712,7 @@ public partial class MessengerGrpcService(
             else
             {
                 await broker.DeleteUserQueueAsync(roomId, userId, context.CancellationToken);
-                await contactEvents.NotifyAsync(peerId, new ContactEvent
+                contactEvents.Notify(peerId, new ContactEvent
                 {
                     RoomWasClosed = new RoomWasClosed { RoomId = roomId.ToString() }
                 });

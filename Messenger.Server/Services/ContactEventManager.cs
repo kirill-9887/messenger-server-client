@@ -10,34 +10,38 @@ public class ContactEventManager
 
     public ChannelReader<ContactEvent> Subscribe(Guid userId)
     {
-        var channel = Channel.CreateUnbounded<ContactEvent>(new UnboundedChannelOptions
+        var channel = Channel.CreateBounded<ContactEvent>(new BoundedChannelOptions(256)
         {
             SingleReader = true,
-            SingleWriter = false
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.DropOldest
         });
 
-        if (_channels.TryRemove(userId, out var oldChannel))
+        _channels.AddOrUpdate(userId, channel, (_, oldChannel) =>
         {
             oldChannel.Writer.TryComplete();
-        }
+            return channel;
+        });
 
-        _channels[userId] = channel;
         return channel.Reader;
     }
 
-    public void Unsubscribe(Guid userId)
+    public void Unsubscribe(Guid userId, ChannelReader<ContactEvent> reader)
     {
-        if (_channels.TryRemove(userId, out var channel))
+        var entry = _channels.FirstOrDefault(x => x.Key == userId
+                                               && ReferenceEquals(x.Value.Reader, reader));
+
+        if (entry.Value is not null && _channels.TryRemove(entry))
         {
-            channel.Writer.TryComplete();
+            entry.Value.Writer.TryComplete();
         }
     }
 
-    public async Task NotifyAsync(Guid targetUserId, ContactEvent contactEvent)
+    public void Notify(Guid targetUserId, ContactEvent contactEvent)
     {
         if (_channels.TryGetValue(targetUserId, out var channel))
         {
-            await channel.Writer.WriteAsync(contactEvent);
+            channel.Writer.TryWrite(contactEvent);
         }
     }
 }

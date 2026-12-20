@@ -35,6 +35,9 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private string? _notifyText;
 
+    [ObservableProperty]
+    private bool _isReconnecting;
+
     public ObservableCollection<ContactItem> Contacts { get; } = new();
 
     public ObservableCollection<LocalRoomItem> Rooms { get; } = new();
@@ -82,8 +85,53 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
 
     private async Task StartupAsync(CancellationToken ct)
     {
-        await UpdateRoomsListAsync(ct);
-        await InitializeAndListenAsync(ct);
+        int delaySeconds = 1;
+
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await UpdateRoomsListAsync(ct);
+                await LoadContactsAsync(ct);
+
+                IsReconnecting = false;
+                delaySeconds = 1;
+
+                await foreach (var contactEvent in _apiService.SubscribeOnContactEventsAsync(ct))
+                {
+                    await HandleContactEvent(contactEvent, ct);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+            {
+                await LogoutAsync();
+                break;
+            }
+            catch (RpcException ex)
+            {
+                ShowNotification($"Failed to connect to the server (error {ex.StatusCode})");
+            }
+            catch (Exception ex)
+            {
+                ShowNotification($"Unexpected error: {ex.Message}");
+            }
+
+            IsReconnecting = true;
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(delaySeconds), ct);
+                delaySeconds = Math.Min(delaySeconds * 2, 15);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
     }
 
     private async void ShowNotification(string message, int durationMs = 10000)
@@ -121,95 +169,39 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
 
     private async Task UpdateRoomsListAsync(CancellationToken ct)
     {
-        try
+        await _apiService.GetAcceptedRoomsAsync(ct);
+
+        Rooms.Clear();
+        var rooms = await _apiService.GetLocalRoomsAsync(ct);
+
+        foreach (var room in rooms)
         {
-            await _apiService.GetAcceptedRoomsAsync(ct);
-
-            var rooms = await _apiService.GetLocalRoomsAsync(ct);
-
-            foreach (var room in rooms)
+            Rooms.Add(new LocalRoomItem
             {
-                Rooms.Add(new LocalRoomItem
-                {
-                    Id = room.Id,
-                    Login = room.Login,
-                    CipherAlgorithm = room.CipherAlgorithm,
-                    KeySize = room.KeySize,
-                    CryptMode = room.CryptMode,
-                    PaddingMode = room.PaddingMode,
-                    Status = room.Status,
-                });
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
-        {
-            await LogoutAsync();
-        }
-        catch (RpcException ex)
-        {
-            ShowNotification($"Failed to connect to the server (error {ex.StatusCode})");
-        }
-        catch (Exception ex)
-        {
-            ShowNotification($"Unexpected error: {ex.Message}");
-        }
-    }
-
-    private async Task InitializeAndListenAsync(CancellationToken ct = default)
-    {
-        await LoadContactsAsync(ct);
-        try
-        {
-            await foreach (var contactEvent in _apiService.SubscribeOnContactEventsAsync(ct))
-            {
-                await HandleContactEvent(contactEvent, ct);
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
-        {
-            await LogoutAsync();
-        }
-        catch (RpcException ex)
-        {
-            ShowNotification($"Failed to connect to the server (error {ex.StatusCode})");
-        }
-        catch (Exception ex)
-        {
-            ShowNotification($"Failed to listen contact events: {ex.Message}");
+                Id = room.Id,
+                Login = room.Login,
+                CipherAlgorithm = room.CipherAlgorithm,
+                KeySize = room.KeySize,
+                CryptMode = room.CryptMode,
+                PaddingMode = room.PaddingMode,
+                Status = room.Status,
+            });
         }
     }
 
     private async Task LoadContactsAsync(CancellationToken ct = default)
     {
-        try
+        var response = await _apiService.GetContactsAsync(ct);
+
+        Contacts.Clear();
+
+        foreach (var contact in response.Contacts_)
         {
-            var response = await _apiService.GetContactsAsync(ct);
-
-            Contacts.Clear();
-
-            foreach (var contact in response.Contacts_)
+            Contacts.Add(new ContactItem
             {
-                Contacts.Add(new ContactItem
-                {
-                    Login = contact.Login,
-                    Status = (ContactStatus)contact.Status
-                });
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
-        {
-            await LogoutAsync();
-        }
-        catch (RpcException ex)
-        {
-            ShowNotification($"Failed to connect to the server (error {ex.StatusCode})");
-        }
-        catch (Exception ex)
-        {
-            ShowNotification($"Unexpected error: {ex.Message}");
+                Login = contact.Login,
+                Status = (ContactStatus)contact.Status
+            });
         }
     }
 
