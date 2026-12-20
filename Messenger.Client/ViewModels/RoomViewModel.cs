@@ -118,6 +118,10 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         try
         {
             var history = await _apiService.GetLocalMessagesAsync(RoomItem.Id, ct);
+            foreach (var msg in Messages)
+            {
+                msg.Dispose();
+            }
             Messages.Clear();
             foreach (var msg in history)
             {
@@ -254,6 +258,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         finally
         {
             uiItem?.CtSourse = null;
+            itemCts.Dispose();
         }
     }
 
@@ -582,13 +587,19 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             Dispatcher.UIThread.Post(() =>
             {
                 var uiItem = Messages.FirstOrDefault(m => m.Id == fileGuid);
-                if (uiItem is not null)
-                    Messages.Remove(uiItem);
+                RemoveMessage(uiItem);
             });
         }
 
         await FlushAllIncomeFiles(ct);
         await ack(msg.DeliveryTag);
+    }
+
+    private void RemoveMessage(MessageItem? item)
+    {
+        if (item is null) return;
+        Messages.Remove(item);
+        item.Dispose();
     }
 
     private async Task SaveCheckpointAsync(IncomingFileState fileState, CancellationToken ct)
@@ -837,7 +848,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         Dispatcher.UIThread.Post(() =>
         {
-            Messages.Remove(fileState.UiItem);
+            RemoveMessage(fileState.UiItem);
         });
     }
 
@@ -913,7 +924,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         }
         catch (RpcException ex)
         {
-            Messages.Remove(item);
+            RemoveMessage(item);
             MessageText = text;
             Notify($"Failed to connect to the server (error {ex.StatusCode})");
         }
@@ -963,7 +974,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                                    || (ex is RpcException { StatusCode: StatusCode.Cancelled }))
         {
             Notify("File sending was cancelled.");
-            Messages.Remove(item);
+            RemoveMessage(item);
         }
         catch (Exception ex)
         {
@@ -1104,6 +1115,12 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             item.Value.Dispose();
         }
         _incomingFiles.Clear();
+
+        foreach (var msg in Messages)
+        {
+            msg.Dispose();
+        }
+        Messages.Clear();
 
         (_cipher as IDisposable)?.Dispose();
         _cipher = null;

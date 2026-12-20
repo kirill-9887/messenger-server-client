@@ -76,8 +76,15 @@ public partial class MessageItem : ObservableObject
 
             if (_cachedBitmap == null)
             {
-                using var stream = File.OpenRead(LocalFilePath);
-                _cachedBitmap = Bitmap.DecodeToWidth(stream, 400);
+                try
+                {
+                    using var stream = File.OpenRead(LocalFilePath);
+                    _cachedBitmap = Bitmap.DecodeToWidth(stream, 400);
+                }
+                catch
+                {
+                    return null;
+                }
             }
             return _cachedBitmap;
         }
@@ -139,4 +146,12 @@ public partial class MessageItem : ObservableObject
         });
     }
 
+    public void Dispose()
+    {
+        _cachedBitmap?.Dispose();
+        _cachedBitmap = null;
+
+        CtSourse?.Dispose();
+        CtSourse = null;
+    }
 }
