@@ -32,6 +32,8 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     private readonly CancellationTokenSource _roomCts = new();
     private readonly ConcurrentDictionary<string, IncomingFileState> _incomingFiles = new();
     private readonly int _fragSize = 64 * 1024;
+    private int _unackedFragments;
+    private const int CheckpointThreshold = 16;
 
     public LocalRoomItem RoomItem { get; }
 
@@ -492,6 +494,11 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                 item.LastDeliveryTag = 0;
             }
             await maxState.AckCallback!(tagToAck);
+            _unackedFragments = 0;
+        }
+        else
+        {
+            _unackedFragments = 0;
         }
     }
 
@@ -527,9 +534,14 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         await fileState.WriteFragmentAsync(offset, frag.Data.Memory, ct);
 
-        var (received, shouldCheckpoint, completed) = fileState.SetFragment((int)meta.FragIndex);
+        var (received, isNewFragment, completed) = fileState.SetFragment((int)meta.FragIndex);
 
-        if (shouldCheckpoint)
+        if (isNewFragment)
+        {
+            _unackedFragments++;
+        }
+
+        if (_unackedFragments >= CheckpointThreshold || completed)
         {
             await FlushAllIncomeFiles(ct);
         }
@@ -1104,7 +1116,6 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         public Guid FileId { get; private set; }
         public FileMeta Meta { get; set; }
         private int _receivedFrags;
-        private int _sinceCheckpoint;
         public string TempPath { get; }
         public MessageItem UiItem { get; }
         public byte[] ReceivedBitset { get; set; }
@@ -1169,7 +1180,6 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             {
                 if (_disposed) return;
                 RandomAccess.FlushToDisk(_handle);
-                _sinceCheckpoint = 0;
             }
             finally
             {
@@ -1196,8 +1206,6 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             }
         }
 
-        public bool HasPendingCheckpoint => _sinceCheckpoint > 0;
-
         public bool HasFragment(int fragIndex)
         {
             if (fragIndex < 0)
@@ -1211,28 +1219,30 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             return (ReceivedBitset[byteIdx] & mask) != 0;
         }
 
-        public (int Received, bool ShouldCheckpoint, bool ReadyToFinalize) SetFragment(int fragIndex)
+        public (int Received, bool IsNewFragment, bool ReadyToFinalize) SetFragment(int fragIndex)
         {
             LastActivityUtc = DateTime.UtcNow;
 
+            bool allFragsBefore = Meta.TotalFrags > 0 && _receivedFrags >= Meta.TotalFrags;
+
             if (fragIndex < 0)
-                return (_receivedFrags, false, Meta.TotalFrags > 0 && _receivedFrags >= Meta.TotalFrags && FileName is not null); ;
+                return (_receivedFrags, false, allFragsBefore && FileName is not null); ;
 
             int byteIdx = fragIndex >> 3;
             if (byteIdx >= ReceivedBitset.Length)
-                return (_receivedFrags, false, Meta.TotalFrags > 0 && _receivedFrags >= Meta.TotalFrags && FileName is not null); ;
+                return (_receivedFrags, false, allFragsBefore && FileName is not null); ;
 
+            bool isNew = false;
             byte mask = (byte)(1 << (fragIndex & 7));
             if ((ReceivedBitset[byteIdx] & mask) == 0)
             {
                 ReceivedBitset[byteIdx] |= mask;
                 _receivedFrags++;
-                _sinceCheckpoint++;
+                isNew = true;
             }
 
             bool allFrags = Meta.TotalFrags > 0 && _receivedFrags >= Meta.TotalFrags;
-            bool shouldCheckpoint = _sinceCheckpoint >= 16 || allFrags;
-            return (_receivedFrags, shouldCheckpoint, allFrags && FileName is not null);
+            return (_receivedFrags, isNew, allFrags && FileName is not null);
         }
     }
 }
