@@ -14,7 +14,7 @@ public class SymmetricEncryptor
     private readonly int _bufferSize;
     private readonly byte[]? _iv;
     public byte[]? IV => _iv;
-    private const int parallelThresholdBytes = 64 * 1024;
+    private const int MinBytesPerWorker = 64 * 1024;
 
     public SymmetricEncryptor(
         ICipher cipher,
@@ -388,7 +388,7 @@ public class SymmetricEncryptor
 
         if (bytesToEncrypt > 0)
         {
-            if (CanBeParalleled(_mode, decrypt: false) && bytesToEncrypt >= parallelThresholdBytes)
+            if (CanBeParalleled(_mode, decrypt: false))
             {
                 EncryptBufferParallel(inputBuf, outputBuf, bytesToEncrypt, 0, ct);
             }
@@ -397,8 +397,10 @@ public class SymmetricEncryptor
                 var prev = new byte[_blockSize];
                 _iv?.CopyTo(prev, 0);
 
-                EncryptBuffer(inputBuf.AsSpan(0, bytesToEncrypt),
-                    outputBuf.AsSpan(0, bytesToEncrypt), prev);
+                EncryptBuffer(
+                    inputBuf.AsSpan(0, bytesToEncrypt),
+                    outputBuf.AsSpan(0, bytesToEncrypt),
+                    prev);
             }
         }
 
@@ -426,14 +428,16 @@ public class SymmetricEncryptor
         var prev = new byte[_blockSize];
         _iv?.CopyTo(prev, 0);
 
-        if (CanBeParalleled(_mode, decrypt: true) && totalBytes >= parallelThresholdBytes)
+        if (CanBeParalleled(_mode, decrypt: true))
         {
             DecryptBufferParallel(encryptedData, writeBuf, totalBytes, prev, 0, ct);
         }
         else
         {
-            DecryptBuffer(encryptedData.AsSpan(0, totalBytes),
-                writeBuf.AsSpan(0, totalBytes), prev);
+            DecryptBuffer(
+                encryptedData.AsSpan(0, totalBytes),
+                writeBuf.AsSpan(0, totalBytes),
+                prev);
         }
 
         int bytesToWrite = RemovePadding(writeBuf.AsSpan(0, totalBytes), totalBytes);
@@ -482,14 +486,16 @@ public class SymmetricEncryptor
 
             if (bytesToEncrypt > 0)
             {
-                if (CanBeParalleled(_mode, decrypt: false) && bytesToEncrypt >= parallelThresholdBytes)
+                if (CanBeParalleled(_mode, decrypt: false))
                 {
                     EncryptBufferParallel(readBuf, writeBuf, bytesToEncrypt, globalBlockIndex, ct);
                 }
                 else
                 {
-                    EncryptBuffer(readBuf.AsSpan(0, bytesToEncrypt),
-                        writeBuf.AsSpan(0, bytesToEncrypt), prev);
+                    EncryptBuffer(
+                        readBuf.AsSpan(0, bytesToEncrypt),
+                        writeBuf.AsSpan(0, bytesToEncrypt),
+                        prev);
                 }
 
                 globalBlockIndex += (ulong)(bytesToEncrypt / _blockSize);
@@ -513,7 +519,11 @@ public class SymmetricEncryptor
         ulong startBlockGlobIdx, CancellationToken ct)
     {
         int totalBlocks = length / _blockSize;
-        int workerCount = Environment.ProcessorCount;
+        if (totalBlocks == 0) return;
+
+        int minBlocksPerWorker = Math.Max(1, MinBytesPerWorker / _blockSize);
+        int maxUsefulWorkers = (totalBlocks + minBlocksPerWorker - 1) / minBlocksPerWorker;
+        int workerCount = Math.Min(Environment.ProcessorCount, maxUsefulWorkers);
         int blocksPerWorker = (totalBlocks + workerCount - 1) / workerCount;
 
         Parallel.For(0, workerCount, new ParallelOptions { CancellationToken = ct }, workerId =>
@@ -589,14 +599,16 @@ public class SymmetricEncryptor
             if (bytesRead == 0)
                 break;
 
-            if (CanBeParalleled(_mode, decrypt: true) && bytesRead >= parallelThresholdBytes)
+            if (CanBeParalleled(_mode, decrypt: true))
             {
                 DecryptBufferParallel(readBuf, writeBuf, bytesRead, prev, bufFirstBlockIdx, ct);
             }
             else
             {
-                DecryptBuffer(readBuf.AsSpan(0, bytesRead),
-                    writeBuf.AsSpan(0, bytesRead), prev);
+                DecryptBuffer(
+                    readBuf.AsSpan(0, bytesRead),
+                    writeBuf.AsSpan(0, bytesRead),
+                    prev);
             }
 
             bufFirstBlockIdx += (ulong)(bytesRead / _blockSize);
@@ -622,7 +634,11 @@ public class SymmetricEncryptor
         byte[] prev, ulong startBlockGlobIdx, CancellationToken ct)
     {
         int totalBlocks = length / _blockSize;
-        int workerCount = Environment.ProcessorCount;
+        if (totalBlocks == 0) return;
+
+        int minBlocksPerWorker = Math.Max(1, MinBytesPerWorker / _blockSize);
+        int maxUsefulWorkers = (totalBlocks + minBlocksPerWorker - 1) / minBlocksPerWorker;
+        int workerCount = Math.Min(Environment.ProcessorCount, maxUsefulWorkers);
         int blocksPerWorker = (totalBlocks + workerCount - 1) / workerCount;
 
         Parallel.For(0, workerCount, new ParallelOptions { CancellationToken = ct }, workerId =>
