@@ -77,8 +77,13 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         CurrentLogin = username;
         _onLogout = onLogout;
 
-        _ = UpdateRoomsListAsync(_streamCts.Token);
-        _ = InitializeAndListenAsync(_streamCts.Token);
+        _ = StartupAsync(_streamCts.Token);
+    }
+
+    private async Task StartupAsync(CancellationToken ct)
+    {
+        await UpdateRoomsListAsync(ct);
+        await InitializeAndListenAsync(ct);
     }
 
     private async void ShowNotification(string message, int durationMs = 10000)
@@ -541,6 +546,14 @@ public partial class WorkspaceViewModel : ViewModelBase, IDisposable
         if (value is null)
         {
             CurrentRoom = null;
+            return;
+        }
+
+        if (value.Status == LocalRoomStatus.Pending)
+        {
+            ShowNotification("Waiting for the other user to accept the room");
+            CurrentRoom = null;
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => SelectedRoom = null);
             return;
         }
 
