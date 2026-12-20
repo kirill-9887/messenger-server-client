@@ -72,6 +72,12 @@ public class SymmetricEncryptor
                         BinaryPrimitives.WriteUInt64BigEndian(dest, initial + blockIndex);
                         return;
                     }
+                case 4:
+                    {
+                        uint initial = BinaryPrimitives.ReadUInt32BigEndian(_iv);
+                        BinaryPrimitives.WriteUInt32BigEndian(dest, initial + (uint)blockIndex);
+                        return;
+                    }
                 default:
                     throw new NotSupportedException($"Block size {_blockSize} bytes is not supported.");
             }
@@ -102,6 +108,15 @@ public class SymmetricEncryptor
                         BinaryPrimitives.WriteUInt64BigEndian(dest, currentCounter);
                         return;
                     }
+                case 4:
+                    {
+                        uint initial = BinaryPrimitives.ReadUInt32BigEndian(_iv);
+                        ushort delta = BinaryPrimitives.ReadUInt16BigEndian(_iv.AsSpan(2, 2));
+
+                        uint currentCounter = initial + delta * (uint)blockIndex;
+                        BinaryPrimitives.WriteUInt32BigEndian(dest, currentCounter);
+                        return;
+                    }
                 default:
                     throw new NotSupportedException($"Block size {_blockSize} bytes is not supported.");
             }
@@ -124,6 +139,12 @@ public class SymmetricEncryptor
                     {
                         ulong val = BinaryPrimitives.ReadUInt64BigEndian(counterBlock);
                         BinaryPrimitives.WriteUInt64BigEndian(counterBlock, val + 1);
+                        return;
+                    }
+                case 4:
+                    {
+                        uint val = BinaryPrimitives.ReadUInt32BigEndian(counterBlock);
+                        BinaryPrimitives.WriteUInt32BigEndian(counterBlock, val + 1);
                         return;
                     }
                 default:
@@ -150,6 +171,13 @@ public class SymmetricEncryptor
                         ulong val = BinaryPrimitives.ReadUInt64BigEndian(counterBlock);
                         uint delta = BinaryPrimitives.ReadUInt32BigEndian(_iv.AsSpan(4, 4));
                         BinaryPrimitives.WriteUInt64BigEndian(counterBlock, val + delta);
+                        return;
+                    }
+                case 4:
+                    {
+                        uint val = BinaryPrimitives.ReadUInt32BigEndian(counterBlock);
+                        ushort delta = BinaryPrimitives.ReadUInt16BigEndian(_iv.AsSpan(2, 2));
+                        BinaryPrimitives.WriteUInt32BigEndian(counterBlock, val + delta);
                         return;
                     }
                 default:
