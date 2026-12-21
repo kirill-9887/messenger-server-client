@@ -92,6 +92,16 @@ public sealed class Serpent : ICipher, IDisposable
         return new UInt128(upper, lower);
     }
 
+    private static void DisassembleUInt128(UInt128 value, out uint w0, out uint w1, out uint w2, out uint w3)
+    {
+        ulong lower = (ulong)value;
+        ulong upper = (ulong)(value >>> 64);
+        w0 = (uint)lower;
+        w1 = (uint)(lower >> 32);
+        w2 = (uint)upper;
+        w3 = (uint)(upper >> 32);
+    }
+
     private void ValidateBuffers(ReadOnlySpan<byte> block, Span<byte> dest)
     {
         if (!_hasRoundKeys)
@@ -165,19 +175,40 @@ public sealed class Serpent : ICipher, IDisposable
         return result;
     }
 
-    private static UInt128 LinearTransform(UInt128 x, bool inv = false)
+    private static UInt128 LinearTransform(UInt128 block, bool inv = false)
     {
-        ReadOnlySpan<UInt128> table = inv
-            ? SerpentTables.InvLT
-            : SerpentTables.LT;
+        UInt128 bitslice = Permute(block, SerpentTables.FP);
+        DisassembleUInt128(bitslice, out uint x0, out uint x1, out uint x2, out uint x3);
 
-        UInt128 res = UInt128.Zero;
-        for (int i = 0; i < 128; i++)
+        if (!inv)
         {
-            UInt128 parity = UInt128.PopCount(x & table[i]) & UInt128.One;
-            res |= parity << i;
+            x0 = BitOperations.RotateLeft(x0, 13);
+            x2 = BitOperations.RotateLeft(x2, 3);
+            x1 ^= x0 ^ x2;
+            x3 ^= x2 ^ (x0 << 3);
+            x1 = BitOperations.RotateLeft(x1, 1);
+            x3 = BitOperations.RotateLeft(x3, 7);
+            x0 ^= x1 ^ x3;
+            x2 ^= x3 ^ (x1 << 7);
+            x0 = BitOperations.RotateLeft(x0, 5);
+            x2 = BitOperations.RotateLeft(x2, 22);
         }
-        return res;
+        else
+        {
+            x2 = BitOperations.RotateRight(x2, 22);
+            x0 = BitOperations.RotateRight(x0, 5);
+            x2 ^= x3 ^ (x1 << 7);
+            x0 ^= x1 ^ x3;
+            x3 = BitOperations.RotateRight(x3, 7);
+            x1 = BitOperations.RotateRight(x1, 1);
+            x3 ^= x2 ^ (x0 << 3);
+            x1 ^= x0 ^ x2;
+            x2 = BitOperations.RotateRight(x2, 3);
+            x0 = BitOperations.RotateRight(x0, 13);
+        }
+
+        UInt128 transformed = AssembleUInt128(x0, x1, x2, x3);
+        return Permute(transformed, SerpentTables.IP);
     }
 
     private static UInt128 Permute(UInt128 block, ReadOnlySpan<byte> table)
