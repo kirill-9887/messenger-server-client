@@ -19,7 +19,7 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var dbManager = new UserDatabaseManager();
-            var apiService = new MessengerApiService(dbManager, "https://localhost:52028");
+            var apiService = new MessengerApiService(dbManager, "http://localhost:52029");
 
             var mainWindow = new MainWindow();
             var filePicker = new FilePickerService(mainWindow);

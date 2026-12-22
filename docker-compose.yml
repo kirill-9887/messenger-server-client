@@ -1,4 +1,22 @@
 services:
+  messenger.server:
+    image: ${DOCKER_REGISTRY-}messengerserver
+    build:
+      context: .
+      dockerfile: Messenger.Server/Dockerfile
+    ports:
+      - "52029:52029"
+    environment:
+      ASPNETCORE_URLS: "http://+:52029"
+      Kestrel__EndpointDefaults__Protocols: "Http2"
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=mydb;Username=postgres;Password=password"
+      RabbitMQ__HostName: "rabbitmq"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
   postgres:
     image: postgres:16
     container_name: my_postgres
@@ -10,6 +28,11 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d mydb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   rabbitmq:
     image: rabbitmq:3-management
@@ -20,6 +43,11 @@ services:
     ports:
       - "5672:5672"
       - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
 volumes:
   postgres_data:

@@ -13,8 +13,17 @@ builder.Services.AddScoped<SessionManager>();
 builder.Services.AddGrpc();
 builder.Services.AddSingleton<ContactEventManager>();
 
-var rabbit = await RabbitMqBrokerService.CreateAsync();
+var rabbitHost = builder.Configuration["RabbitMQ:HostName"] ?? "localhost";
+var rabbit = await RabbitMqBrokerService.CreateAsync(rabbitHost);
 builder.Services.AddSingleton(rabbit);
+
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.ListenAnyIP(52029, listenOptions =>
+    {
+        listenOptions.Protocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols.Http2;
+    });
+});
 
 var app = builder.Build();
 

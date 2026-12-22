@@ -21,7 +21,20 @@ public class RabbitMqBrokerService : IAsyncDisposable
     public static async Task<RabbitMqBrokerService> CreateAsync(string hostName = "localhost")
     {
         var factory = new ConnectionFactory { HostName = hostName };
-        var connection = await factory.CreateConnectionAsync();
+        IConnection? connection = null;
+
+        for (int i = 0; i < 5; i++)
+        {
+            try
+            {
+                connection = await factory.CreateConnectionAsync();
+                break;
+            }
+            catch (BrokerUnreachableException) when (i < 4)
+            {
+                await Task.Delay(2000);
+            }
+        }
 
         var channelOptions = new CreateChannelOptions(
            publisherConfirmationsEnabled: true,
