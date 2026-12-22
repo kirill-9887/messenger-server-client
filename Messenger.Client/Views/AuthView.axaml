@@ -1,0 +1,53 @@
+﻿<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Messenger.Client.ViewModels"
+             xmlns:m="using:Messenger.Client.Models"
+             x:Class="Messenger.Client.Views.AuthView"
+             x:DataType="vm:AuthViewModel">
+
+		<Border Width="360"
+				Padding="24"
+				CornerRadius="12"
+				Background="#252526"
+				HorizontalAlignment="Center"
+				VerticalAlignment="Center">
+
+			<StackPanel Spacing="16">
+				<TextBlock Text="Protected Messenger"
+						   FontSize="22"
+						   FontWeight="Bold"
+						   HorizontalAlignment="Center"/>
+
+				<TextBox Text="{Binding Login}"
+						 PlaceholderText="Login"
+						 IsEnabled="{Binding !IsBusy}"/>
+
+				<TextBox Text="{Binding Password}"
+						 PlaceholderText="Password"
+						 PasswordChar="*"
+						 IsEnabled="{Binding !IsBusy}"/>
+
+				<TextBlock Text="{Binding ErrorMessage}"
+						   Foreground="#FF6B6B"
+						   TextWrapping="Wrap"
+						   IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+
+				<ProgressBar IsIndeterminate="True"
+							 IsVisible="{Binding IsBusy}"/>
+
+				<Grid ColumnDefinitions="*, 10, *">
+					<Button Grid.Column="0"
+							Content="Sign in"
+							Command="{Binding SignInCommand}"
+							HorizontalAlignment="Stretch"
+							HorizontalContentAlignment="Center"/>
+
+					<Button Grid.Column="2"
+							Content="Sign up"
+							Command="{Binding RegisterCommand}"
+							HorizontalAlignment="Stretch"
+							HorizontalContentAlignment="Center"/>
+				</Grid>
+			</StackPanel>
+		</Border>
+</UserControl>

@@ -1,0 +1,273 @@
+﻿syntax = "proto3";
+option csharp_namespace = "Messenger.ServiceContracts";
+package messenger;
+
+import "google/protobuf/timestamp.proto";
+
+service MessengerService {
+  rpc Register (AuthRequest) returns (SendStatus);
+  rpc Login (AuthRequest) returns (AuthResponse);
+  rpc Refresh (Auth) returns (AuthResponse);
+  rpc Logout (Auth) returns (SendStatus);
+
+  rpc SendContactRequest (OutcomeContactRequest) returns (SendStatus);
+  rpc SendContactAccept (OutcomeContactAccept) returns (SendStatus);
+  rpc SubscribeOnContactEvents (Auth) returns (stream ContactEvent);
+  rpc GetContacts (Auth) returns (Contacts);
+  rpc SendContactDelete (ContactDelete) returns (SendStatus);
+
+  rpc SendNewRoomRequest (NewRoomOutgoingRequest) returns (NewRoomOutgoingResponse);
+  rpc SendRoomAccept (AcceptRoomRequest) returns (SendStatus);
+  rpc GetAcceptedRooms (GetAcceptedRoomsRequest) returns (GetAcceptedRoomsResponse);
+
+  rpc SendMessage (MessageRequest) returns (SendStatus);
+  rpc SubscribeOnMessages (stream SubscribeRoomClientMessage) returns (stream Message);
+  rpc CloseRoom (RoomActionRequest) returns (SendStatus);
+}
+
+message AuthRequest {
+  string login = 1;
+  string password = 2;
+}
+
+message AuthResponse {
+  bool success = 1;
+  string access_token = 2;
+  string refresh_token = 3;
+  string message = 4;
+  string account_id = 5;
+}
+
+message Auth {
+  string token = 1;
+}
+
+message OutcomeContactRequest {
+  Auth auth = 1;
+  string login = 2;
+}
+
+message OutcomeContactAccept {
+  Auth auth = 1;
+  string login = 2;
+  bool accept = 3;
+}
+
+message IncomeContactRequest {
+  string login = 1;
+}
+
+message IncomeContactAccept {
+  string login = 1;
+  bool accept = 2;
+}
+
+message ContactWasDeleted {
+  string login = 1;
+}
+
+message RoomWasClosed {
+  string room_id = 1;
+}
+
+message ContactEvent {
+  oneof event {
+    IncomeContactRequest request = 1;
+    IncomeContactAccept accept = 2;
+    ContactWasDeleted deleted = 3;
+
+    IncomeNewRoomRequest new_room_request = 4;
+    IncomeNewRoomAccept new_room_accept = 5;
+    RoomWasClosed room_was_closed = 6;
+  }
+}
+
+message ContactDelete {
+  Auth auth = 1;
+  string login = 2;
+}
+
+enum ContactStat {
+  CONTACT_STATUS_ACTIVE = 0;
+  CONTACT_STATUS_INCOMING = 1;
+  CONTACT_STATUS_OUTGOING = 2;
+  CONTACT_STATUS_IN_REJECTED = 3;
+  CONTACT_STATUS_OUT_REJECTED = 4;
+}
+
+message Contact {
+  string login = 1;
+  ContactStat status = 2;
+}
+
+message Contacts {
+  repeated Contact contacts = 1;
+}
+
+enum CipherAlgorithmEnum {
+  CIPHER_ALGORITHM_UNSPECIFIED = 0;
+
+  CIPHER_ALGORITHM_RC5_16_12 = 1;
+  CIPHER_ALGORITHM_RC5_16_16 = 2;
+  CIPHER_ALGORITHM_RC5_16_32 = 3;
+
+  CIPHER_ALGORITHM_RC5_32_12 = 4;
+  CIPHER_ALGORITHM_RC5_32_16 = 5;
+  CIPHER_ALGORITHM_RC5_32_32 = 6;
+
+  CIPHER_ALGORITHM_RC5_64_12 = 7;
+  CIPHER_ALGORITHM_RC5_64_16 = 8;
+  CIPHER_ALGORITHM_RC5_64_32 = 9;
+
+  CIPHER_ALGORITHM_SERPENT = 10;
+}
+
+enum CipherModeEnum {
+  CIPHER_MODE_UNSPECIFIED = 0;
+  CIPHER_MODE_ECB = 1;
+  CIPHER_MODE_CBC = 2;
+  CIPHER_MODE_PCBC = 3;
+  CIPHER_MODE_CFB = 4;
+  CIPHER_MODE_OFB = 5;
+  CIPHER_MODE_CTR = 6;
+  CIPHER_MODE_RANDOM_DELTA = 7;
+}
+
+enum PaddingModeEnum {
+  PADDING_MODE_UNSPECIFIED = 0;
+  PADDING_MODE_ZEROS = 1;
+  PADDING_MODE_ANSI_X923 = 2;
+  PADDING_MODE_PKCS7 = 3;
+  PADDING_MODE_ISO_10126 = 4;
+}
+
+message DhParams {
+  string p = 1;
+  string g = 2;
+  string public_key = 3;
+}
+
+message NewRoomOutgoingRequest {
+  Auth auth = 1;
+  string login = 2;
+  CipherAlgorithmEnum cipher_algo = 3;
+  int32 key_size = 4;
+  CipherModeEnum cipher_mode = 5;
+  PaddingModeEnum padding_mode = 6;
+  DhParams dh_params = 7;
+}
+
+message NewRoomOutgoingResponse {
+  string room_id = 1;
+}
+
+message IncomeNewRoomRequest {
+  string room_id = 1;
+  string login = 2;
+  CipherAlgorithmEnum cipher_algo = 3;
+  int32 key_size = 4;
+  CipherModeEnum cipher_mode = 5;
+  PaddingModeEnum padding_mode = 6;
+  DhParams dh_params = 7;
+}
+
+message AcceptRoomRequest {
+  Auth auth = 1;
+  string room_id = 2;
+  string public_key = 3;
+}
+
+message IncomeNewRoomAccept {
+  string room_id = 1;
+  string public_key = 3;
+}
+
+message GetAcceptedRoomsRequest {
+  Auth auth = 1;
+  repeated string rooms_id = 2;
+}
+
+message AcceptedRoomData {
+  string id = 1;
+  bool accepted = 2;
+  string public_key = 3;
+}
+
+message GetAcceptedRoomsResponse {
+  repeated AcceptedRoomData data = 1;
+}
+
+message SubscribeRoomClientMessage {
+  oneof payload {
+    SubscribeRoomRequest init = 1;
+    AckMessages ack = 2;
+  }
+}
+
+message SubscribeRoomRequest {
+  Auth auth = 1;
+  string room_id = 2;
+}
+
+message AckMessages {
+  uint64 up_to_delivery_tag = 1;
+}
+
+message RoomActionRequest {
+  Auth auth = 1;
+  string room_id = 2;
+}
+
+message Message {
+  string id = 1;
+  string room_id = 2;
+  bytes iv = 3;
+  google.protobuf.Timestamp sent_at = 4;
+  oneof event {
+    TextMessage text_msg = 5;
+    FileDescription file_description = 6;
+    FileFragment file_frag = 7;
+    FileCancel file_cancel = 8;
+  }
+  uint64 delivery_tag = 9;
+}
+
+message TextMessage {
+  bytes text = 1;
+  int32 original_size = 2;
+}
+
+message FileMeta {
+  string file_id = 1;
+  uint32 frag_index = 2;
+  uint32 total_frags = 3;
+  int64 total_encrypted_size = 4;
+  int64 original_size = 5;
+}
+
+message FileDescription {
+  FileMeta meta = 1;
+  bytes iv = 2;
+  bytes encrypted_filename = 3;
+  int32 original_filename_size = 4;
+}
+
+message FileFragment {
+  FileMeta meta = 1;
+  bytes data = 2;
+}
+
+message FileCancel {
+  string file_id = 1;
+}
+
+message MessageRequest {
+  Auth auth = 1;
+  Message msg = 2;
+}
+
+
+message SendStatus {
+  bool success = 1;
+  string message = 2;
+}
