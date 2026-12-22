@@ -1,12 +1,12 @@
-# Client-server protected messenger
+# 🔐 Client-server protected messenger
 
-## Messenger Server
+## 🖥️ Server Application
 
-## Requirements
+### 📋 Requirements
 
 * [Docker Desktop](https://docker.com) (or Docker Engine + Docker Compose v2)
 
-## Getting Started
+### 🚀 Getting Started
 
 Before running the project for the first time, copy the `.env.example` template to `.env` in the root directory (next to `docker-compose.yml`) and fill in your credentials:
 
@@ -14,11 +14,11 @@ Before running the project for the first time, copy the `.env.example` template 
 cp .env.example .env
 ```
 
-## Common Commands
+### 🛠️ Common Commands
 
 Run all commands from the directory containing `docker-compose.yml`.
 
-### Build and Start
+### ▶️ Build and Start
 
 * **First run or after code changes** (rebuilds the image and starts containers in the background):
   ```bash
@@ -30,7 +30,7 @@ Run all commands from the directory containing `docker-compose.yml`.
   docker compose up -d
   ```
 
-### Stop and Remove
+### 🛑 Stop and Remove
 
 * **Stop containers** (preserves containers, database data, and message queues):
   ```bash
@@ -47,7 +47,7 @@ Run all commands from the directory containing `docker-compose.yml`.
   docker compose down -v
   ```
 
-### Monitoring
+### 📊 Monitoring
 
 * **Check container status and health (`healthy`):**
   ```bash
@@ -64,12 +64,12 @@ Run all commands from the directory containing `docker-compose.yml`.
   docker compose logs -f messenger.server
   ```
 
-* **Restart a single service**
+* **Restart a single service:**
   ```bash
   docker compose restart messenger.server
   ```
 
-## Services and Ports
+### 🌐 Services and Ports
 
 Once running, the services are available locally at the following endpoints:
 
@@ -77,3 +77,32 @@ Once running, the services are available locally at the following endpoints:
 * **PostgreSQL:** `localhost:5432` (database name, user, and password from `.env`)
 * **RabbitMQ Management UI:** [http://localhost:15672](http://localhost:15672) (credentials from `.env`)
 * **RabbitMQ Broker:** `localhost:5672`
+
+---
+
+## 💻 Client Application
+
+The client is a cross-platform desktop application built with **Avalonia UI** and **.NET 10**. It connects to the server at `http://localhost:52029` and uses a local SQLite database for user data.
+
+### 📦 Additional Prerequisites
+
+* .NET 10.0 SDK
+
+### 🔨 Build and Run
+
+Make sure the backend containers are up and running (`docker compose up -d`), then run the client from the repository root:
+
+* **Run the client (Debug mode):**
+  ```bash
+  dotnet run --project Messenger.Client/Messenger.Client.csproj
+  ```
+
+* **Build the client (Release mode):**
+  ```bash
+  dotnet build Messenger.Client/Messenger.Client.csproj -c Release
+  ```
+
+* **Publish a standalone executable** (e.g., for Windows x64):
+  ```bash
+  dotnet publish Messenger.Client/Messenger.Client.csproj -c Release -r win-x64 --self-contained false
+  ```

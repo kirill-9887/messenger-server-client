@@ -22,14 +22,6 @@ var rabbitPass = builder.Configuration["RabbitMQ:Password"]
 var rabbit = await RabbitMqBrokerService.CreateAsync(rabbitHost, rabbitUser, rabbitPass);
 builder.Services.AddSingleton(rabbit);
 
-builder.WebHost.ConfigureKestrel(options =>
-{
-    options.ListenAnyIP(52029, listenOptions =>
-    {
-        listenOptions.Protocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols.Http2;
-    });
-});
-
 var app = builder.Build();
 
 using (var scope = app.Services.CreateScope())
