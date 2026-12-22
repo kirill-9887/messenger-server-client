@@ -7,4 +7,5 @@
   <Project Path="Messenger.Contracts/Messenger.Contracts.csproj" />
   <Project Path="Messenger.Core/Messenger.Core.csproj" />
   <Project Path="Messenger.Server/Messenger.Server.csproj" />
+  <Project Path="Test/Test.csproj" Id="23dd2b19-02af-4a64-9b3b-270260b34d92" />
 </Solution>
