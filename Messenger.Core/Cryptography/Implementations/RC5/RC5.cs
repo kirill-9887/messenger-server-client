@@ -23,8 +23,18 @@ public sealed class RC5 : ICipher, IDisposable
             _ => throw new ArgumentOutOfRangeException(nameof(wordSize), "Permissible values ​​for w: 16, 32, or 64 bits.")
         };
     }
+
+    private RC5(ICipher implementation)
+    {
+        _implementation = implementation;
+    }
+
+    public ICipher Clone() => new RC5(_implementation.Clone());
+
     public void GenerateRoundKeys(ReadOnlySpan<byte> key) => _implementation.GenerateRoundKeys(key);
+
     public void EncryptBlock(ReadOnlySpan<byte> block, Span<byte> destination) => _implementation.EncryptBlock(block, destination);
+
     public void DecryptBlock(ReadOnlySpan<byte> block, Span<byte> destination) => _implementation.DecryptBlock(block, destination);
 
     public void Dispose()
@@ -55,6 +65,17 @@ internal sealed class RC5Core<TWord> : ICipher, IDisposable
         _qw = qw;
         _rkeys = new TWord[2 * (rounds + 1)];
     }
+
+    private RC5Core(RC5Core<TWord> source)
+    {
+        _rounds = source._rounds;
+        _pw = source._pw;
+        _qw = source._qw;
+        _rkeys = (TWord[])source._rkeys.Clone();
+        _hasRoundKeys = source._hasRoundKeys;
+    }
+
+    public ICipher Clone() => new RC5Core<TWord>(this);
 
     public void GenerateRoundKeys(ReadOnlySpan<byte> key)
     {
