@@ -18,9 +18,16 @@ public class RabbitMqBrokerService : IAsyncDisposable
         _publishChannel = publishChannel;
     }
 
-    public static async Task<RabbitMqBrokerService> CreateAsync(string hostName = "localhost")
+    public static async Task<RabbitMqBrokerService> CreateAsync(
+        string hostName,
+        string userName,
+        string password)
     {
-        var factory = new ConnectionFactory { HostName = hostName };
+        var factory = new ConnectionFactory { 
+            HostName = hostName,
+            UserName = userName,
+            Password = password
+        };
         IConnection? connection = null;
 
         for (int i = 0; i < 5; i++)

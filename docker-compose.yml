@@ -9,8 +9,10 @@ services:
     environment:
       ASPNETCORE_URLS: "http://+:52029"
       Kestrel__EndpointDefaults__Protocols: "Http2"
-      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=mydb;Username=postgres;Password=password"
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
       RabbitMQ__HostName: "rabbitmq"
+      RabbitMQ__UserName: "${RABBITMQ_USER}"
+      RabbitMQ__Password: "${RABBITMQ_PASSWORD}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -21,9 +23,9 @@ services:
     image: postgres:16
     container_name: my_postgres
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
-      POSTGRES_DB: mydb
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
     ports:
       - "5432:5432"
     volumes:
@@ -36,13 +38,16 @@ services:
 
   rabbitmq:
     image: rabbitmq:3-management
-    container_name: my_rabbitmq
+    container_name: messenger_rabbitmq
+    hostname: messenger-rabbitmq-host
     environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
     ports:
       - "5672:5672"
       - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
@@ -51,3 +56,4 @@ services:
 
 volumes:
   postgres_data:
+  rabbitmq_data:
