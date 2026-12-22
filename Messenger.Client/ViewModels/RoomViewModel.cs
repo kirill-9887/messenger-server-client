@@ -207,8 +207,9 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     {
         try
         {
+            using var cipherCopy = _cipher?.Clone() ?? throw new OperationCanceledException(itemCts.Token);
             await _apiService.DecryptFileAsync(
-                RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode,
+                RoomItem.Id, cipherCopy, RoomItem.CryptMode, RoomItem.PaddingMode,
                 iv, encPath, finalPath, uiItem?.GetProgress(), originalSize, itemCts.Token);
 
             await using var db = await _apiService.DbFactory().CreateDbContextAsync(CancellationToken.None);
@@ -391,7 +392,9 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     {
         await FlushAllIncomeFiles(ct);
 
-        var textBytes = _apiService.DecryptTextMessage(RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode,
+        using var cipherCopy = _cipher?.Clone() ?? throw new OperationCanceledException(ct);
+
+        var textBytes = _apiService.DecryptTextMessage(RoomItem.Id, cipherCopy, RoomItem.CryptMode, RoomItem.PaddingMode,
             msg.Iv.ToByteArray(), msg.TextMsg.Text.ToByteArray(), msg.TextMsg.OriginalSize);
         string text = Encoding.UTF8.GetString(textBytes);
 
@@ -432,9 +435,10 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     {
         string fileId = msg.FileDescription.Meta.FileId;
 
-        var nameBytes = _apiService.DecryptFileName(RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode,
+        using var cipherCopy = _cipher?.Clone() ?? throw new OperationCanceledException(ct);
+        var nameBytes = _apiService.DecryptFileName(RoomItem.Id, cipherCopy, RoomItem.CryptMode, RoomItem.PaddingMode,
             msg.FileDescription.Iv.ToByteArray(), msg.FileDescription.EncryptedFilename.ToByteArray(),
-            msg.FileDescription.OriginalFilenameSize);
+            msg.FileDescription.OriginalFilenameSize, ct);
 
         string fileName = Encoding.UTF8.GetString(nameBytes);
 
@@ -742,7 +746,9 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             string safeName = Path.GetFileName(fileState.FileName);
             var finalPath = Path.Combine(_apiService.GetDownloadsDirectory(), $"{fileState.FileId}_{safeName}");
 
-            await _apiService.DecryptFileAsync(RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode,
+            using var cipherCopy = _cipher?.Clone() ?? throw new OperationCanceledException(ct);
+
+            await _apiService.DecryptFileAsync(RoomItem.Id, cipherCopy, RoomItem.CryptMode, RoomItem.PaddingMode,
                 localMsg.Iv, encPath, finalPath, fileState.UiItem.GetProgress(), localMsg.OrigFileSize, decryptCts.Token);
 
             localMsg.LocalFilePath = finalPath;
@@ -908,7 +914,8 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await _apiService.SendTextMessageAsync(RoomItem.Id, _cipher!, RoomItem.CryptMode, RoomItem.PaddingMode, item, sendingCts.Token);
+            using var cipherCopy = _cipher?.Clone() ?? throw new OperationCanceledException(sendingCts.Token);
+            await _apiService.SendTextMessageAsync(RoomItem.Id, cipherCopy, RoomItem.CryptMode, RoomItem.PaddingMode, item, sendingCts.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException
                                    || (ex is RpcException { StatusCode: StatusCode.Cancelled }))
@@ -967,7 +974,8 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await _apiService.SendFileMessageAsync(RoomItem.Id, _cipher!, RoomItem.CryptMode,
+            using var cipherCopy = _cipher?.Clone() ?? throw new OperationCanceledException(sendingCts.Token);
+            await _apiService.SendFileMessageAsync(RoomItem.Id, cipherCopy, RoomItem.CryptMode,
                 RoomItem.PaddingMode, sourceFilePath, item, sendingCts.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException
@@ -1122,7 +1130,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         }
         Messages.Clear();
 
-        (_cipher as IDisposable)?.Dispose();
+        _cipher?.Dispose();
         _cipher = null;
     }
 

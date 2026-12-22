@@ -19,6 +19,16 @@ public sealed class Serpent : ICipher, IDisposable
     public int BlockBytes => BlockSizeBytes;
     public int BlockBits => BlockSizeBytes * 8;
 
+    public Serpent() { }
+
+    private Serpent(Serpent source)
+    {
+        _roundKeys = (UInt128[])source._roundKeys.Clone();
+        _hasRoundKeys = source._hasRoundKeys;
+    }
+
+    public ICipher Clone() => new Serpent(this);
+
     public void GenerateRoundKeys(ReadOnlySpan<byte> key)
     {
         if (key.Length is not (16 or 24 or 32))
