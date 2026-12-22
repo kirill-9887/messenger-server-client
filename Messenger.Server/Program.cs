@@ -13,8 +13,13 @@ builder.Services.AddScoped<SessionManager>();
 builder.Services.AddGrpc();
 builder.Services.AddSingleton<ContactEventManager>();
 
-var rabbitHost = builder.Configuration["RabbitMQ:HostName"] ?? "localhost";
-var rabbit = await RabbitMqBrokerService.CreateAsync(rabbitHost);
+var rabbitHost = builder.Configuration["RabbitMQ:HostName"]
+    ?? throw new InvalidOperationException("RabbitMQ:HostName is not configured.");
+var rabbitUser = builder.Configuration["RabbitMQ:UserName"]
+    ?? throw new InvalidOperationException("RabbitMQ:UserName is not configured.");
+var rabbitPass = builder.Configuration["RabbitMQ:Password"]
+    ?? throw new InvalidOperationException("RabbitMQ:Password is not configured.");
+var rabbit = await RabbitMqBrokerService.CreateAsync(rabbitHost, rabbitUser, rabbitPass);
 builder.Services.AddSingleton(rabbit);
 
 builder.WebHost.ConfigureKestrel(options =>
