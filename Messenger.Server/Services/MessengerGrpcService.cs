@@ -610,54 +610,39 @@ public partial class MessengerGrpcService(
         using var linkedCts = sessions.BindStreamToSession(session, context.CancellationToken);
         var linkedToken = linkedCts.Token;
 
-        var writeLock = new SemaphoreSlim(1, 1);
-        int ackReaderStarted = 0;
+        Func<ulong, Task>? ackFunc = null;
+
+        var ackTask = Task.Run(async () =>
+            {
+                while (await requestStream.MoveNext(linkedToken))
+                {
+                    if (requestStream.Current.PayloadCase == SubscribeRoomClientMessage.PayloadOneofCase.Ack
+                        && ackFunc is not null)
+                    {
+                        await ackFunc(requestStream.Current.Ack.UpToDeliveryTag);
+                    }
+                }
+            }, linkedToken);
 
         try
         {
-            await broker.ConsumeMessagesAsync(
-                roomId,
-                userId,
-                async (msg, ackUpToAsync) =>
-                {
-                    if (Interlocked.Exchange(ref ackReaderStarted, 1) == 0)
-                    {
-                        _ = Task.Run(async () =>
-                        {
-                            try
-                            {
-                                while (await requestStream.MoveNext(linkedToken))
-                                {
-                                    if (requestStream.Current.PayloadCase == SubscribeRoomClientMessage.PayloadOneofCase.Ack)
-                                    {
-                                        await ackUpToAsync(requestStream.Current.Ack.UpToDeliveryTag);
-                                    }
-                                }
-                            }
-                            catch
-                            {
-                                linkedCts.Cancel();
-                            }
-                        }, linkedToken);
-                    }
-                    await writeLock.WaitAsync(linkedToken);
-                    try
-                    {
-                        await responseStream.WriteAsync(msg, linkedToken);
-                    }
-                    finally
-                    {
-                        writeLock.Release();
-                    }
-                },
-                linkedToken);
+            await foreach (var (msg, ackAsync) in broker.ConsumeMessagesAsync(roomId, userId, linkedToken))
+            {
+                ackFunc ??= ackAsync;
+                await responseStream.WriteAsync(msg, linkedToken);
+            }
         }
         catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
         {
+            try { linkedCts.Cancel(); } catch (ObjectDisposedException) { }
+            try { await ackTask; } catch { }
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Session expired or revoked."));
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) { }
+        finally
         {
+            try { linkedCts.Cancel(); } catch (ObjectDisposedException) { }
+            try { await ackTask; } catch { }
         }
     }
 
