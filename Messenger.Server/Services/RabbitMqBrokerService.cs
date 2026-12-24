@@ -3,6 +3,7 @@ using Messenger.ServiceContracts;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using RabbitMQ.Client.Exceptions;
+using System.Runtime.CompilerServices;
 
 namespace Messenger.Server.Services;
 
@@ -23,7 +24,8 @@ public class RabbitMqBrokerService : IAsyncDisposable
         string userName,
         string password)
     {
-        var factory = new ConnectionFactory { 
+        var factory = new ConnectionFactory
+        {
             HostName = hostName,
             UserName = userName,
             Password = password
@@ -99,14 +101,10 @@ public class RabbitMqBrokerService : IAsyncDisposable
         }
     }
 
-    public async Task ConsumeMessagesAsync(
-        Guid roomId,
-        Guid userId,
-        Func<Message, Func<ulong, Task>, Task> onMessageReceived,
-        CancellationToken ct)
+    public async IAsyncEnumerable<(Message Messages, Func<ulong, Task> AckAsync)> ConsumeMessagesAsync(
+        Guid roomId, Guid userId, [EnumeratorCancellation] CancellationToken ct = default)
     {
         await using var channel = await _connection.CreateChannelAsync(cancellationToken: ct);
-        var queueName = GetQueueName(roomId, userId);
 
         await channel.BasicQosAsync(
             prefetchSize: 0,
@@ -114,78 +112,47 @@ public class RabbitMqBrokerService : IAsyncDisposable
             global: false,
             cancellationToken: ct);
 
-        var ackLock = new SemaphoreSlim(1, 1);
-
-        async Task AckUpToAsync(ulong deliveryTag)
-        {
-            if (!channel.IsOpen) return;
-            await ackLock.WaitAsync(CancellationToken.None);
-            try
-            {
-                if (channel.IsOpen)
-                {
-                    await channel.BasicAckAsync(deliveryTag, multiple: true, CancellationToken.None);
-                }
-            }
-            finally
-            {
-                ackLock.Release();
-            }
-        }
-
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var reg = ct.Register(() => tcs.TrySetResult());
-
+        var buffer = System.Threading.Channels.Channel.CreateBounded<Message>(32);
         var consumer = new AsyncEventingBasicConsumer(channel);
 
         consumer.ShutdownAsync += (_, _) =>
         {
-            tcs.TrySetResult();
+            buffer.Writer.TryComplete();
             return Task.CompletedTask;
         };
 
         consumer.ReceivedAsync += async (_, ea) =>
         {
-            try
-            {
-                var message = Message.Parser.ParseFrom(ea.Body.Span);
-                message.DeliveryTag = ea.DeliveryTag;
-
-                await onMessageReceived(message, AckUpToAsync);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
+            var message = Message.Parser.ParseFrom(ea.Body.Span);
+            message.DeliveryTag = ea.DeliveryTag;
+            await buffer.Writer.WriteAsync(message);
         };
 
-        string consumerTag;
+        var consumerTag = await channel.BasicConsumeAsync(
+            GetQueueName(roomId, userId), autoAck: false, consumer, ct);
+
+        Task AckUpToAsync(ulong deliveryTag)
+        {
+            if (channel.IsOpen)
+            {
+                return channel.BasicAckAsync(deliveryTag, multiple: true, CancellationToken.None).AsTask();
+            }
+            return Task.CompletedTask;
+        }
+
         try
         {
-            consumerTag = await channel.BasicConsumeAsync(
-                queue: queueName,
-                autoAck: false,
-                consumer: consumer,
-                cancellationToken: ct);
-        }
-        catch (OperationInterruptedException)
-        {
-            return;
-        }
-
-        await tcs.Task;
-
-        if (channel.IsOpen)
-        {
-            try
+            await foreach (var message in buffer.Reader.ReadAllAsync(ct))
             {
-                await channel.BasicCancelAsync(consumerTag);
+                yield return (message, AckUpToAsync);
             }
-            catch
+        }
+        finally
+        {
+            buffer.Writer.TryComplete();
+            if (channel.IsOpen)
             {
+                await channel.BasicCancelAsync(consumerTag, noWait: true, CancellationToken.None);
             }
         }
     }

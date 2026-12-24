@@ -569,18 +569,22 @@ public class MessengerApiService : IDisposable
 
             async Task AckAsync(ulong deliveryTag)
             {
-                await writeLock.WaitAsync(token);
                 try
                 {
-                    await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
+                    await writeLock.WaitAsync(token);
+                    try
                     {
-                        Ack = new AckMessages { UpToDeliveryTag = deliveryTag }
-                    }, token);
+                        await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
+                        {
+                            Ack = new AckMessages { UpToDeliveryTag = deliveryTag }
+                        }, token);
+                    }
+                    finally
+                    {
+                        writeLock.Release();
+                    }
                 }
-                finally
-                {
-                    writeLock.Release();
-                }
+                catch { }
             }
 
             var stream = call.ResponseStream;
@@ -592,6 +596,15 @@ public class MessengerApiService : IDisposable
                 {
                     if (!await stream.MoveNext(token))
                     {
+                        await writeLock.WaitAsync(token);
+                        try
+                        {
+                            await call.RequestStream.CompleteAsync();
+                        }
+                        finally
+                        {
+                            writeLock.Release();
+                        }
                         yield break;
                     }
                     currentMessage = stream.Current;
