@@ -31,6 +31,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     private readonly Action<LocalRoomItem> _onRoomClosed;
     private readonly CancellationTokenSource _roomCts = new();
     private readonly ConcurrentDictionary<string, IncomingFileState> _incomingFiles = new();
+    private readonly SemaphoreSlim _incomeFilesSem = new(1, 1);
     private readonly int _fragSize = 64 * 1024;
     private int _unackedFragments;
     private const int CheckpointThreshold = 16;
@@ -110,6 +111,26 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             {
                 break;
             }
+
+            await ClearDeliveryTags(ct);
+        }
+    }
+
+    private async Task ClearDeliveryTags(CancellationToken ct = default)
+    {
+        await _incomeFilesSem.WaitAsync(ct);
+        try
+        {
+            foreach (var fileState in _incomingFiles.Values)
+            {
+                fileState.AckCallback = null;
+                fileState.LastDeliveryTag = 0;
+            }
+            _unackedFragments = 0;
+        }
+        finally
+        {
+            _incomeFilesSem.Release();
         }
     }
 
@@ -324,7 +345,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await foreach (var (msg, ackAsync) in _apiService.SubscribeOnMessagesAsync(RoomItem.Id, cts.Token))
+            await foreach (var (msg, ackAsync) in _apiService.SubscribeOnMessagesAsync(RoomItem.Id, ClearDeliveryTags, cts.Token))
             {
                 onConnected();
 
@@ -361,7 +382,6 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex) when (ex is OperationCanceledException or RpcException { StatusCode: StatusCode.Cancelled })
         {
-            shouldReconnect = false;
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.FailedPrecondition)
         {
@@ -372,13 +392,11 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
                 RoomItem.Status = LocalRoomStatus.Closed;
             });
         }
-        catch (RpcException ex)
+        catch (RpcException)
         {
-            Notify($"Connection with room failed: {ex.StatusCode}");
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            Notify($"Failed to receive new messages: {ex.Message}");
         }
         finally
         {
@@ -485,29 +503,37 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
     private async Task FlushAllIncomeFiles(CancellationToken ct = default)
     {
-        foreach (var item in _incomingFiles)
+        await _incomeFilesSem.WaitAsync(ct);
+        try
         {
-            await item.Value.FlushToDiskAsync(ct);
-            await SaveCheckpointAsync(item.Value, ct);
-        }
-
-        var maxState = _incomingFiles.Values
-            .Where(f => f.AckCallback is not null && f.LastDeliveryTag > 0)
-            .MaxBy(f => f.LastDeliveryTag);
-
-        if (maxState is not null)
-        {
-            ulong tagToAck = maxState.LastDeliveryTag;
-            foreach (var item in _incomingFiles.Values)
+            foreach (var item in _incomingFiles)
             {
-                item.LastDeliveryTag = 0;
+                await item.Value.FlushToDiskAsync(ct);
+                await SaveCheckpointAsync(item.Value, ct);
             }
-            await maxState.AckCallback!(tagToAck);
-            _unackedFragments = 0;
+
+            var maxState = _incomingFiles.Values
+                .Where(f => f.AckCallback is not null && f.LastDeliveryTag > 0)
+                .MaxBy(f => f.LastDeliveryTag);
+
+            if (maxState is not null)
+            {
+                ulong tagToAck = maxState.LastDeliveryTag;
+                foreach (var item in _incomingFiles.Values)
+                {
+                    item.LastDeliveryTag = 0;
+                }
+                await maxState.AckCallback!(tagToAck);
+                _unackedFragments = 0;
+            }
+            else
+            {
+                _unackedFragments = 0;
+            }
         }
-        else
+        finally
         {
-            _unackedFragments = 0;
+            _incomeFilesSem.Release();
         }
     }
 
@@ -859,17 +885,18 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private async Task DisconnectRoomAsync(CancellationToken ct = default)
+    private Task DisconnectRoomAsync(CancellationToken ct = default)
     {
         try
         {
-            Dispose();
             _onRoomDisconnect(RoomItem);
+            Dispose();
         }
         catch (Exception ex)
         {
             Notify($"Failed to disconnect room: {ex.Message}");
         }
+        return Task.CompletedTask;
     }
 
     [RelayCommand]
@@ -1109,12 +1136,12 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private bool _disposed;
+    private int _disposed;
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+            return;
 
         _roomCts.Cancel();
 
@@ -1130,6 +1157,7 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
         }
         Messages.Clear();
 
+        _roomCts.Dispose();
         _cipher?.Dispose();
         _cipher = null;
     }
@@ -1186,10 +1214,11 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         public async Task WriteFragmentAsync(long offset, ReadOnlyMemory<byte> data, CancellationToken ct)
         {
+            if (IsDisposed) return;
             await _ioLock.WaitAsync(ct);
             try
             {
-                if (_disposed) return;
+                if (IsDisposed) return;
                 await RandomAccess.WriteAsync(_handle, data, offset, ct);
             }
             finally
@@ -1200,10 +1229,11 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
 
         public async Task FlushToDiskAsync(CancellationToken ct = default)
         {
+            if (IsDisposed) return;
             await _ioLock.WaitAsync(ct);
             try
             {
-                if (_disposed) return;
+                if (IsDisposed) return;
                 RandomAccess.FlushToDisk(_handle);
             }
             finally
@@ -1212,23 +1242,16 @@ public sealed partial class RoomViewModel : ViewModelBase, IDisposable
             }
         }
 
-        private bool _disposed;
+        private int _disposed;
+
+        private bool IsDisposed => Volatile.Read(ref _disposed) == 1;
 
         public void Dispose()
         {
-            _ioLock.Wait(CancellationToken.None);
-            try
-            {
-                if (!_disposed)
-                {
-                    _disposed = true;
-                    _handle.Dispose();
-                }
-            }
-            finally
-            {
-                _ioLock.Release();
-            }
+            if (Interlocked.Exchange(ref _disposed, 1) == 1)
+                return;
+
+            _handle.Dispose();
         }
 
         public bool HasFragment(int fragIndex)

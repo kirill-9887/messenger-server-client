@@ -123,9 +123,18 @@ public class RabbitMqBrokerService : IAsyncDisposable
 
         consumer.ReceivedAsync += async (_, ea) =>
         {
-            var message = Message.Parser.ParseFrom(ea.Body.Span);
-            message.DeliveryTag = ea.DeliveryTag;
-            await buffer.Writer.WriteAsync(message);
+            try
+            {
+                var message = Message.Parser.ParseFrom(ea.Body.Span);
+                message.DeliveryTag = ea.DeliveryTag;
+                await buffer.Writer.WriteAsync(message, ct);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (System.Threading.Channels.ChannelClosedException)
+            {
+            }
         };
 
         var consumerTag = await channel.BasicConsumeAsync(
@@ -135,7 +144,7 @@ public class RabbitMqBrokerService : IAsyncDisposable
         {
             if (channel.IsOpen)
             {
-                return channel.BasicAckAsync(deliveryTag, multiple: true, CancellationToken.None).AsTask();
+                return channel.BasicAckAsync(deliveryTag, multiple: true, ct).AsTask();
             }
             return Task.CompletedTask;
         }
@@ -152,7 +161,15 @@ public class RabbitMqBrokerService : IAsyncDisposable
             buffer.Writer.TryComplete();
             if (channel.IsOpen)
             {
-                await channel.BasicCancelAsync(consumerTag, noWait: true, CancellationToken.None);
+                try
+                {
+                    await channel.BasicCancelAsync(consumerTag, noWait: true, CancellationToken.None);
+                }
+                catch (Exception ex) when (ex is AlreadyClosedException
+                                              or ObjectDisposedException
+                                              or IOException)
+                {
+                }
             }
         }
     }

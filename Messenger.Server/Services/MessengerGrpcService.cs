@@ -607,42 +607,73 @@ public partial class MessengerGrpcService(
         if (!canSubscribe)
             throw new RpcException(new Status(StatusCode.FailedPrecondition, "Room is not active or already closed by you."));
 
-        using var linkedCts = sessions.BindStreamToSession(session, context.CancellationToken);
-        var linkedToken = linkedCts.Token;
+        using var sessionCts = sessions.BindStreamToSession(session, context.CancellationToken);
+        var sessionCt = sessionCts.Token;
+
+        using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(sessionCt);
+        var streamCt = streamCts.Token;
 
         Func<ulong, Task>? ackFunc = null;
 
         var ackTask = Task.Run(async () =>
             {
-                while (await requestStream.MoveNext(linkedToken))
+                try
                 {
-                    if (requestStream.Current.PayloadCase == SubscribeRoomClientMessage.PayloadOneofCase.Ack
-                        && ackFunc is not null)
+                    while (await requestStream.MoveNext(streamCt))
                     {
-                        await ackFunc(requestStream.Current.Ack.UpToDeliveryTag);
+                        if (requestStream.Current.PayloadCase == SubscribeRoomClientMessage.PayloadOneofCase.Ack
+                            && ackFunc is not null)
+                        {
+                            await ackFunc(requestStream.Current.Ack.UpToDeliveryTag);
+                        }
                     }
                 }
-            }, linkedToken);
+                catch (OperationCanceledException) { }
+                finally
+                {
+                    streamCts.Cancel();
+                }
+            }, CancellationToken.None);
 
         try
         {
-            await foreach (var (msg, ackAsync) in broker.ConsumeMessagesAsync(roomId, userId, linkedToken))
+            await foreach (var (msg, ackAsync) in broker.ConsumeMessagesAsync(roomId, userId, streamCt))
             {
                 ackFunc ??= ackAsync;
-                await responseStream.WriteAsync(msg, linkedToken);
+                await responseStream.WriteAsync(msg, streamCt);
             }
         }
-        catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
         {
-            try { linkedCts.Cancel(); } catch (ObjectDisposedException) { }
-            try { await ackTask; } catch { }
+        }
+        catch (OperationCanceledException) when (sessionCt.IsCancellationRequested)
+        {
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Session expired or revoked."));
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+            if (ackTask.IsFaulted)
+                throw new RpcException(new Status(StatusCode.Unavailable, "Message stream interrupted. Please reconnect."));
+        }
+        catch (RpcException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            if (!context.CancellationToken.IsCancellationRequested)
+            {
+                throw new RpcException(new Status(StatusCode.Unavailable, "Message stream interrupted. Please reconnect."));
+            }
+        }
         finally
         {
-            try { linkedCts.Cancel(); } catch (ObjectDisposedException) { }
-            try { await ackTask; } catch { }
+            streamCts.Cancel();
+            try
+            {
+                await ackTask;
+            }
+            catch { }
         }
     }
 
