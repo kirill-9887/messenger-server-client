@@ -1,5 +1,9 @@
 # 🔐 Client-server protected messenger
 
+> [!CAUTION]
+> **Educational Project — Do Not Use in Production!**
+> This messenger is a learning exercise featuring **custom, unverified cryptography**. It has not been audited and likely contains critical vulnerabilities. Do not use it to transmit sensitive or real-world personal data.
+
 ## 🖥️ Server Application
 
 ### 📋 Requirements
