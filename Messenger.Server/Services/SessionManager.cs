@@ -75,8 +75,6 @@ namespace Messenger.Server.Services
 
             await db.SaveChangesAsync();
 
-            CancelSessionStreams(session.Id);
-
             return newAccessToken;
         }
 

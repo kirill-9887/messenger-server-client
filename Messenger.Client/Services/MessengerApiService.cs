@@ -36,10 +36,9 @@ public class MessengerApiService : IDisposable
 
     public string? AccessToken { get; private set; }
     public string? RefreshToken { get; private set; }
+    private readonly SemaphoreSlim _refreshSemaphore = new(1, 1);
     private readonly SemaphoreSlim _roomSyncLock = new(1, 1);
 
-    private readonly Lock _refreshLock = new();
-    private Task<AuthResponse>? _inFlightRefresh;
     private CancellationTokenSource _sessionCts = new();
 
 
@@ -77,18 +76,27 @@ public class MessengerApiService : IDisposable
         return response;
     }
 
-    public Task<AuthResponse> RefreshAsync(CancellationToken ct = default)
+    public async Task<AuthResponse> RefreshAsync(string? failedAccessToken = null, CancellationToken ct = default)
     {
-        Task<AuthResponse> task;
-        lock (_refreshLock)
+        await _refreshSemaphore.WaitAsync(ct);
+        try
         {
-            if (_inFlightRefresh is null || _inFlightRefresh.IsCompleted)
+            if (failedAccessToken is not null && !string.IsNullOrEmpty(AccessToken)
+                && AccessToken != failedAccessToken)
             {
-                _inFlightRefresh = RefreshCoreAsync();
+                return new AuthResponse
+                {
+                    Success = true,
+                    AccessToken = AccessToken
+                };
             }
-            task = _inFlightRefresh;
+
+            return await RefreshCoreAsync();
         }
-        return task.WaitAsync(ct);
+        finally
+        {
+            _refreshSemaphore.Release();
+        }
     }
 
     private async Task<AuthResponse> RefreshCoreAsync()
@@ -148,36 +156,36 @@ public class MessengerApiService : IDisposable
 
     public async Task<SendStatus> SendContactRequestAsync(string login, CancellationToken ct = default)
     {
-        return await ExecuteWithRefreshAsync(async () =>
+        return await ExecuteWithRefreshAsync(async auth =>
         {
-            var request = new OutcomeContactRequest { Auth = GetAuthHeader(), Login = login };
+            var request = new OutcomeContactRequest { Auth = auth, Login = login };
             return await _client.SendContactRequestAsync(request, cancellationToken: ct);
         }, ct);
     }
 
     public async Task<SendStatus> SendContactAcceptAsync(string login, bool accept, CancellationToken ct = default)
     {
-        return await ExecuteWithRefreshAsync(async () =>
+        return await ExecuteWithRefreshAsync(async auth =>
         {
-            var request = new OutcomeContactAccept { Auth = GetAuthHeader(), Login = login, Accept = accept };
+            var request = new OutcomeContactAccept { Auth = auth, Login = login, Accept = accept };
             return await _client.SendContactAcceptAsync(request, cancellationToken: ct);
         }, ct);
     }
 
     public async Task<Contacts> GetContactsAsync(CancellationToken ct = default)
     {
-        return await ExecuteWithRefreshAsync(async () =>
+        return await ExecuteWithRefreshAsync(async auth =>
         {
-            var request = GetAuthHeader();
+            var request = auth;
             return await _client.GetContactsAsync(request, cancellationToken: ct);
         }, ct);
     }
 
     public async Task<SendStatus> SendContactDeleteAsync(string login, CancellationToken ct = default)
     {
-        return await ExecuteWithRefreshAsync(async () =>
+        return await ExecuteWithRefreshAsync(async auth =>
         {
-            var request = new ContactDelete { Auth = GetAuthHeader(), Login = login };
+            var request = new ContactDelete { Auth = auth, Login = login };
             return await _client.SendContactDeleteAsync(request, cancellationToken: ct);
         }, ct);
     }
@@ -207,7 +215,7 @@ public class MessengerApiService : IDisposable
                 }
                 catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
                 {
-                    var refreshResult = await RefreshAsync(token);
+                    var refreshResult = await RefreshAsync(request.Token, token);
                     if (!refreshResult.Success)
                     {
                         throw;
@@ -234,11 +242,11 @@ public class MessengerApiService : IDisposable
         await _roomSyncLock.WaitAsync(ct);
         try
         {
-            var response = await ExecuteWithRefreshAsync(async () =>
+            var response = await ExecuteWithRefreshAsync(async auth =>
             {
                 var request = new NewRoomOutgoingRequest
                 {
-                    Auth = GetAuthHeader(),
+                    Auth = auth,
                     Login = login,
                     CipherAlgo = (CipherAlgorithmEnum)cipherAlgo,
                     KeySize = keySize,
@@ -361,11 +369,11 @@ public class MessengerApiService : IDisposable
             _roomSyncLock.Release();
         }
 
-        var response = await ExecuteWithRefreshAsync(async () =>
+        var response = await ExecuteWithRefreshAsync(async auth =>
         {
             var request = new AcceptRoomRequest
             {
-                Auth = GetAuthHeader(),
+                Auth = auth,
                 RoomId = roomId.ToString(),
                 PublicKey = dh.PublicKey.ToString(),
             };
@@ -457,11 +465,11 @@ public class MessengerApiService : IDisposable
         if (pendingRoomIds.Count == 0)
             return;
 
-        var response = await ExecuteWithRefreshAsync(async () =>
+        var response = await ExecuteWithRefreshAsync(async auth =>
         {
             var request = new GetAcceptedRoomsRequest
             {
-                Auth = GetAuthHeader(),
+                Auth = auth,
             };
             request.RoomsId.AddRange(pendingRoomIds);
 
@@ -486,30 +494,31 @@ public class MessengerApiService : IDisposable
         return rooms;
     }
 
-    private async Task<T> ExecuteWithRefreshAsync<T>(Func<Task<T>> action, CancellationToken ct = default)
+    private async Task<T> ExecuteWithRefreshAsync<T>(Func<Auth, Task<T>> action, CancellationToken ct = default)
     {
+        var auth = GetAuthHeader();
         try
         {
-            return await action();
+            return await action(auth);
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
         {
-            var refreshResult = await RefreshAsync(ct);
+            var refreshResult = await RefreshAsync(auth.Token, ct);
             if (!refreshResult.Success)
             {
                 throw;
             }
-            return await action();
+            return await action(GetAuthHeader());
         }
     }
 
     public async Task<SendStatus> SendMessageAsync(Message message, CancellationToken ct = default)
     {
-        return await ExecuteWithRefreshAsync(async () =>
+        return await ExecuteWithRefreshAsync(async auth =>
         {
             var request = new MessageRequest
             {
-                Auth = GetAuthHeader(),
+                Auth = auth,
                 Msg = message
             };
             return await _client.SendMessageAsync(request, cancellationToken: ct);
@@ -548,43 +557,56 @@ public class MessengerApiService : IDisposable
     }
 
     public async IAsyncEnumerable<(Message Msg, Func<ulong, Task> AckAsync)> SubscribeOnMessagesAsync(
-        Guid roomId, [EnumeratorCancellation] CancellationToken ct = default)
+        Guid roomId, Func<CancellationToken, Task> OnReconnect, [EnumeratorCancellation] CancellationToken ct = default)
     {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _sessionCts.Token);
         var token = linkedCts.Token;
 
+        using var writeLock = new SemaphoreSlim(1, 1);
+
         while (!token.IsCancellationRequested)
         {
-            using var call = _client.SubscribeOnMessages(cancellationToken: token);
-            using var writeLock = new SemaphoreSlim(1, 1);
+            await OnReconnect(ct);
 
-            await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
+            var auth = GetAuthHeader();
+            using var call = _client.SubscribeOnMessages(cancellationToken: token);
+
+            try
             {
-                Init = new SubscribeRoomRequest
+                await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
                 {
-                    Auth = GetAuthHeader(),
-                    RoomId = roomId.ToString(),
+                    Init = new SubscribeRoomRequest
+                    {
+                        Auth = auth,
+                        RoomId = roomId.ToString(),
+                    }
+                }, token);
+            }
+            catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
+            {
+                var refreshResult = await RefreshAsync(auth.Token, token);
+                if (!refreshResult.Success)
+                {
+                    throw;
                 }
-            }, token);
+                continue;
+            }
 
             async Task AckAsync(ulong deliveryTag)
             {
+                await writeLock.WaitAsync(token);
                 try
                 {
-                    await writeLock.WaitAsync(token);
-                    try
+                    await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
                     {
-                        await call.RequestStream.WriteAsync(new SubscribeRoomClientMessage
-                        {
-                            Ack = new AckMessages { UpToDeliveryTag = deliveryTag }
-                        }, token);
-                    }
-                    finally
-                    {
-                        writeLock.Release();
-                    }
+                        Ack = new AckMessages { UpToDeliveryTag = deliveryTag }
+                    }, token);
                 }
                 catch { }
+                finally
+                {
+                    writeLock.Release();
+                }
             }
 
             var stream = call.ResponseStream;
@@ -611,7 +633,7 @@ public class MessengerApiService : IDisposable
                 }
                 catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
                 {
-                    var refreshResult = await RefreshAsync(token);
+                    var refreshResult = await RefreshAsync(auth.Token, token);
                     if (!refreshResult.Success)
                     {
                         throw;
@@ -626,11 +648,11 @@ public class MessengerApiService : IDisposable
 
     public async Task<SendStatus> CloseRoomOnServerAsync(Guid roomId, CancellationToken ct = default)
     {
-        return await ExecuteWithRefreshAsync(async () =>
+        return await ExecuteWithRefreshAsync(async auth =>
         {
             var request = new RoomActionRequest
             {
-                Auth = GetAuthHeader(),
+                Auth = auth,
                 RoomId = roomId.ToString()
             };
             return await _client.CloseRoomAsync(request, cancellationToken: ct);
@@ -976,6 +998,7 @@ public class MessengerApiService : IDisposable
         _sessionCts.Cancel();
         _sessionCts.Dispose();
 
+        _refreshSemaphore.Dispose();
         _roomSyncLock.Dispose();
         _channel.Dispose();
     }
