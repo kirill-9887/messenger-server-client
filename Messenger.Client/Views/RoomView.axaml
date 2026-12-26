@@ -64,7 +64,7 @@
 
                                 <Button Command="{Binding $parent[UserControl].DataContext.SaveFileCommand}"
                                         CommandParameter="{Binding}"
-                                        IsVisible="{Binding IsImage}"
+                                        IsVisible="{Binding ShowImagePreview}"
                                         IsEnabled="{Binding CanOpen}"
                                         Background="Transparent"
                                         BorderThickness="0"
@@ -80,7 +80,10 @@
                                 </Button>
 
 
-                                <Border Background="#1C1C1C" CornerRadius="6" Padding="10" IsVisible="{Binding IsFile}">
+                                <Border Background="#1C1C1C"
+                                        CornerRadius="6"
+                                        Padding="10"
+                                        IsVisible="{Binding ShowFileCard}">
                                     <DockPanel>
                                         <Button DockPanel.Dock="Right"
                                                 Content="Save As..."
