@@ -18,6 +18,8 @@ public partial class MessageItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsText))]
     [NotifyPropertyChangedFor(nameof(IsImage))]
     [NotifyPropertyChangedFor(nameof(IsFile))]
+    [NotifyPropertyChangedFor(nameof(ShowImagePreview))]
+    [NotifyPropertyChangedFor(nameof(ShowFileCard))]
     public MessageContentType _contentType;
 
     public bool IsText => ContentType == MessageContentType.Text;
@@ -33,6 +35,8 @@ public partial class MessageItem : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanOpen))]
     [NotifyPropertyChangedFor(nameof(ImageBitmap))]
+    [NotifyPropertyChangedFor(nameof(ShowImagePreview))]
+    [NotifyPropertyChangedFor(nameof(ShowFileCard))]
     private string? _localFilePath;
 
     public long FileSize { get; set; }
@@ -48,6 +52,8 @@ public partial class MessageItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(CanOpen))]
     [NotifyPropertyChangedFor(nameof(StatusText))]
     [NotifyPropertyChangedFor(nameof(ImageBitmap))]
+    [NotifyPropertyChangedFor(nameof(ShowImagePreview))]
+    [NotifyPropertyChangedFor(nameof(ShowFileCard))]
     private MessageTransferState _state;
 
     [ObservableProperty]
@@ -59,7 +65,7 @@ public partial class MessageItem : ObservableObject
                                       or MessageTransferState.Downloading
                                       or MessageTransferState.Decrypting;
 
-    public bool CanCancel => IsInProgress && CtSourse != null && !CtSourse.IsCancellationRequested;
+    public bool CanCancel => IsInProgress && CtSourse is not null && !CtSourse.IsCancellationRequested;
 
     public bool CanOpen => State == MessageTransferState.Completed
                                  && !string.IsNullOrEmpty(LocalFilePath)
@@ -74,7 +80,7 @@ public partial class MessageItem : ObservableObject
                 || !File.Exists(LocalFilePath))
                 return null;
 
-            if (_cachedBitmap == null)
+            if (_cachedBitmap is null)
             {
                 try
                 {
@@ -89,6 +95,9 @@ public partial class MessageItem : ObservableObject
             return _cachedBitmap;
         }
     }
+
+    public bool ShowImagePreview => IsImage && ImageBitmap is not null;
+    public bool ShowFileCard => IsFile || (IsImage && ImageBitmap is null);
 
     public string StatusText => State switch
     {
