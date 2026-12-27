@@ -22,7 +22,8 @@ public class RabbitMqBrokerService : IAsyncDisposable
     public static async Task<RabbitMqBrokerService> CreateAsync(
         string hostName,
         string userName,
-        string password)
+        string password,
+        int? port = null)
     {
         var factory = new ConnectionFactory
         {
@@ -30,6 +31,9 @@ public class RabbitMqBrokerService : IAsyncDisposable
             UserName = userName,
             Password = password
         };
+        if (port.HasValue)
+            factory.Port = port.Value;
+
         IConnection? connection = null;
 
         for (int i = 0; i < 5; i++)

@@ -110,3 +110,15 @@ Make sure the backend containers are up and running (`docker compose up -d`), th
   ```bash
   dotnet publish Messenger.Client/Messenger.Client.csproj -c Release -r win-x64 --self-contained false
   ```
+
+## 🚦 Tests
+
+* **Unit tests:**
+  ```bash
+  dotnet test tests/Messenger.UnitTests/Messenger.UnitTests.csproj
+  ```
+
+* **Integration tests:**
+  ```bash
+  dotnet test tests/Messenger.IntegrationTests/Messenger.IntegrationTests.csproj
+  ```

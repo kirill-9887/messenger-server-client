@@ -28,6 +28,7 @@ public class MessengerApiService : IDisposable
     private readonly GrpcChannel _channel;
     private readonly MessengerService.MessengerServiceClient _client;
     private readonly UserDatabaseManager _dbFactory;
+    private readonly string _appDir;
 
     public UserDatabaseManager DbFactory()
     {
@@ -43,10 +44,18 @@ public class MessengerApiService : IDisposable
 
 
     public MessengerApiService(UserDatabaseManager dbFactory, string serverUrl)
+        : this(dbFactory, GrpcChannel.ForAddress(serverUrl))
+    {
+    }
+    
+    public MessengerApiService(UserDatabaseManager dbFactory, GrpcChannel channel, string? appDirectory = null)
     {
         _dbFactory = dbFactory;
-        _channel = GrpcChannel.ForAddress(serverUrl);
+        _channel = channel;
         _client = new MessengerService.MessengerServiceClient(_channel);
+        _appDir = appDirectory ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MessengerClient");
     }
 
     public async Task<SendStatus> RegisterAsync(string login, string password, CancellationToken ct = default)
@@ -658,10 +667,6 @@ public class MessengerApiService : IDisposable
             return await _client.CloseRoomAsync(request, cancellationToken: ct);
         }, ct);
     }
-
-    private readonly string _appDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MessengerClient");
 
     private string UserDir
     {
